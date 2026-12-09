@@ -9,6 +9,7 @@ import { snapshotSettings, resolveDefault, checkedRoute, updateSettings } from '
 import { registerStatusRoute, registerTeamModelsRoute } from './status-web.js'
 
 const z = schema()
+const { scopeOf, scopeParentOf } = await import(pathToFileURL(resolveInstalled('@deepseek-ai/dsh-scope')).href)
 const nativeTool = await import(pathToFileURL(resolveInstalled('@deepseek-ai/dsh-tool-subagent')).href)
 
 // Re-exported so tests and diagnostics resolve packages exactly as the Host does.
@@ -43,22 +44,40 @@ export async function validateCatalogRoute(llm, route, signal) {
   await llm.resolveCallConfig(route, signal)
 }
 
+// Check the effective native row in the exact preset revision joined by this agent.
+// The model-facing tool schema does not expose agentOptions, maxDepth or a fixed agentPreset.
+function nativeDefaultTool(ctx, agent) {
+  const preset = ctx.get('agentPresets')?.composedPreset(agent.ctx) ?? agent.session.header.agentPreset
+  if (!['standard', 'ptc', 'cordis'].includes(preset)) return
+  const scope = scopeParentOf(scopeOf(agent.ctx))
+  if (!scope) return
+  for (const fiber of ctx.registry.get(nativeTool.apply)?.fibers ?? []) {
+    if (fiber.state !== 2 || scopeOf(fiber.ctx) !== scope) continue
+    const config = fiber.effectiveConfig
+    if (config?.toolName !== 'subagent' || config.provider !== 'spawn' || config.modelSelection !== true
+        || config.modelDiscovery !== true || config.agentOptions !== undefined || config.agentPreset !== undefined
+        || config.allowedAgentPresets !== undefined || config.maxDepth !== undefined) continue
+    const original = agent.ctx.tools.get('subagent', scope)
+    if (original !== agent.ctx.tools.get('subagent', scopeParentOf(scope))) return original
+  }
+}
+
 export async function apply(ctx, config) {
+  const roots = new Set(ctx.agents.list().filter(agent => agent.session.header.origin !== 'subagent'))
   const mounts = new Map()
   const current = () => snapshotSettings(config)
 
   async function mount(agent) {
-    if (agent.session.header.origin === 'subagent' || mounts.has(agent)) return
-    // Respect presets that deliberately omit delegation. Do not create a new
-    // capability in minimal/custom presets with no native subagent tool.
-    const original = agent.ctx.tools.get('subagent', agent)
-    if (!original) return
-    // Only shipped native compositions are supported. A custom preset may use
-    // another backend, independent worker preset, or tool-specific limits.
-    const preset = ctx.get('agentPresets')?.composedPreset(agent.ctx) ?? agent.session.header.agentPreset
-    if (preset && !['standard', 'ptc', 'cordis'].includes(preset)) return
-    if (original.parameters?.properties?.agent_preset) return
-    const state = { fiber: null, ready: false, error: null, release: null }
+    if (!roots.has(agent) || ctx.fiber.uid === null) return
+    const original = nativeDefaultTool(ctx, agent)
+    const mounted = mounts.get(agent)
+    if (mounted) {
+      if (mounted.original === original) return
+      mounts.delete(agent)
+      mounted.release?.()
+    }
+    if (!original || original !== agent.ctx.tools.get('subagent', agent)) return
+    const state = { original, fiber: null, ready: false, error: null, release: null }
     mounts.set(agent, state)
     const defaults = {
       provider: 'spawn', toolName: 'subagent', modelSelection: true, modelDiscovery: false,
@@ -96,19 +115,45 @@ export async function apply(ctx, config) {
   }
 
   ctx.on('agent/created', async ({ agent, source, signal }) => {
+    if (agent.session.header.origin === 'subagent') return
+    roots.add(agent)
     await mount(agent)
-    if (current().forceAgentTeams && source === 'startup' && agent.session.header.origin !== 'subagent' && agent.session.firstLiveSeq === 0) {
+    if (current().forceAgentTeams && source === 'startup' && agent.session.firstLiveSeq === 0) {
       const teams = ctx.get('agentTeams')
-      if (!teams) throw new Error('Agent Teams is unavailable; cannot apply the configured startup default.')
-      await teams.setEnabled(agent, true, signal)
+      try {
+        if (!teams) throw new Error('Agent Teams is unavailable')
+        await teams.setEnabled(agent, true, signal)
+      } catch (error) {
+        signal?.throwIfAborted()
+        ctx.logger.warn(`Could not enable Agent Teams for ${agent.id}: ${error.message ?? error}`)
+      }
     }
   })
   ctx.on('agent/disposed', ({ agent }) => {
+    roots.delete(agent)
     const state = mounts.get(agent)
     mounts.delete(agent)
     state?.release?.()
   })
-  for (const agent of ctx.agents.list()) await mount(agent)
+  let pending = false
+  let active = true
+  ctx.effect(() => () => { active = false })
+  ctx.on('tools/change', () => {
+    if (pending) return
+    pending = true
+    queueMicrotask(async () => {
+      pending = false
+      try {
+        for (const agent of roots) {
+          if (!active) return
+          await mount(agent)
+        }
+      } catch (error) {
+        if (active) ctx.logger.warn(`Could not refresh worker defaults: ${error.message ?? error}`)
+      }
+    })
+  })
+  for (const agent of roots) await mount(agent)
 
   ctx.systemPrompt.context({
     name: 'cross-model-worker-default',

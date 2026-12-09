@@ -81,10 +81,13 @@ export async function updateStatus(manager, names = [PACKAGE_NAME], { version, f
   const reason = check.status === 'ready' && check.canSelfUpdate && !canSelfUpdate
     ? 'DSH does not offer Git self-update for this installation.'
     : check.reason
+  const needsMigration = ['link', 'path'].includes(installedSource.kind)
+    || (installedSource.kind === 'git' && selfUpdateBlocker(installedSource, check.latestCommit) === null && bundle.update !== 'git')
   return {
     ok: true,
     name,
     installed: true,
+    migrationSpec: needsMigration && ['ready', 'up-to-date'].includes(check.status) ? buildGitSpec(check.latestCommit) : null,
     enabled: bundle.enabled === true,
     updateChannel: bundle.update ?? null,
     currentVersion,
@@ -158,6 +161,10 @@ export async function applyUpdate(manager, request = {}) {
   }
   const application = result?.result?.application ?? 'failed'
   const restored = result?.restore?.application
+  let recovery = ''
+  if (restored === 'applied') recovery = ' The previous version was restored.'
+  else if (restored === 'restart-required') recovery = ' The previous version was reinstalled. Restart DSH to load it.'
+  else if (restored) recovery = ` The previous version could not be restored (${restored}). ${describeFailure(result.restore)}`
   return {
     ok: application === 'applied' || application === 'restart-required',
     name,
@@ -168,7 +175,7 @@ export async function applyUpdate(manager, request = {}) {
     restartReason: result?.result?.restartReason ?? null,
     restored: restored === undefined ? null : restored,
     message: application === 'failed' || application === 'cancelled'
-      ? describeFailure(result?.result) + (restored ? ` The previous version was reinstalled (${restored}).` : '')
+      ? describeFailure(result?.result) + recovery
       : application === 'restart-required'
         ? 'The update is installed; restart DSH to load the new version.'
         : 'The update is installed and active.',

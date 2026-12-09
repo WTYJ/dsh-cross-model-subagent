@@ -174,8 +174,8 @@ window.__ModuleLoader__.load({
         updateConfirmInstall: '确认安装', updateCancelConfirm: '取消',
         updateInstalling: '正在安装…', updateApplied: '更新已安装并已生效。',
         updateRestartRequired: '更新已安装，需要重启 DSH 以加载新版本。',
-        updateFailedCancelled: '更新失败或已取消。', updateRestored: '已回滚到旧版本（{version}）。',
-        updateMigrateIntro: '当前为本地链接或路径安装，无法在原地升级。请改用 Git 安装以使用页面内一键更新。',
+        updateFailedCancelled: '更新失败或已取消。',
+        updateMigrateIntro: '要启用页内更新，请记下当前设置，在插件管理器移除旧安装，再使用下面的命令安装已核对的提交。',
         updateMigrateAfter: '迁移到 Git 安装后，回到本页即可直接一键更新。',
         updateNotInstalled: '没有从插件管理器找到这份插件的安装记录，因此无法在页面内检查更新。',
         copyCommand: '复制命令', copyFailedManual: '复制失败，请手动选取命令文本复制。',
@@ -237,8 +237,8 @@ window.__ModuleLoader__.load({
         updateConfirmInstall: 'Confirm install', updateCancelConfirm: 'Cancel',
         updateInstalling: 'Installing…', updateApplied: 'The update is installed and active.',
         updateRestartRequired: 'The update is installed; restart DSH to load the new version.',
-        updateFailedCancelled: 'The update failed or was cancelled.', updateRestored: 'The previous version was restored ({version}).',
-        updateMigrateIntro: 'This copy is installed from a local link or path, so it cannot be upgraded in place. Switch to a Git install to enable one-click updates on this page.',
+        updateFailedCancelled: 'The update failed or was cancelled.',
+        updateMigrateIntro: 'To enable in-page updates, note your settings, remove the old copy in the plugin manager, then install the checked commit with the command below.',
         updateMigrateAfter: 'After migrating to a Git install, come back here to update in one click.',
         updateNotInstalled: 'No installation of this plugin was found through the plugin manager, so updates cannot be checked from this page.',
         copyCommand: 'Copy command', copyFailedManual: 'Copy failed. Select the command text and copy it manually.',
@@ -538,7 +538,6 @@ window.__ModuleLoader__.load({
     const STATUS_ROUTE = '/model-delegation/status'
     const TEAM_MODELS_ROUTE = '/model-delegation/team-models'
     const RELEASES_URL = 'https://github.com/WTYJ/dsh-cross-model-subagent/releases'
-    const MIGRATE_COMMAND = 'dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git'
     const UPDATE_STATUSES = ['ready', 'up-to-date', 'ahead', 'forward', 'unknown-version', 'empty', 'error']
 
     // Read a response as JSON. Non-2xx with a readable JSON body is still surfaced as
@@ -587,7 +586,6 @@ window.__ModuleLoader__.load({
       const date = new Date(value)
       return isNaN(date.getTime()) ? value : date.toLocaleString()
     }
-    const isLinkKind = (source) => !!source && (source.kind === 'link' || source.kind === 'path')
     const isApplySettled = (outcome) => !!outcome && outcome.phase === 'done'
 
     function releaseNotesUrl(version) {
@@ -755,7 +753,7 @@ window.__ModuleLoader__.load({
       const busyCheck = state.phase === 'loading'
       const checkFailed = state.phase === 'error' || status === 'error'
       const checkError = checkFailed ? state.error || data.reason || t('updateCheckFailed') : ''
-      const migrate = state.phase === 'ok' && !data.localPreview && isLinkKind(data.installedSource)
+      const migrate = state.phase === 'ok' && !data.localPreview && typeof data.migrationSpec === 'string'
       const restartPending = isApplySettled(outcome) && outcome.application === 'restart-required'
       const canInstall = !restartPending && state.phase === 'ok' && data.canSelfUpdate === true && data.status === 'ready' && typeof data.spec === 'string' && !!data.latestVersion
       const installDisabled = installing || busyCheck
@@ -770,7 +768,6 @@ window.__ModuleLoader__.load({
         // failed / cancelled
         let line = t('updateFailedCancelled')
         if (message) line += ' ' + message
-        if (payload.restored) line += ' ' + t('updateRestored').replace('{version}', String(payload.restored))
         return line
       })()
       const outcomeError = isApplySettled(outcome) && outcome.application !== 'applied' && outcome.application !== 'restart-required'
@@ -819,7 +816,7 @@ window.__ModuleLoader__.load({
           migrate
             ? h('div', { className: 'cms-stack' },
               h(Note, { icon: 'info' }, t('updateMigrateIntro')),
-              h(CopyCommand, { t, command: MIGRATE_COMMAND }),
+              h(CopyCommand, { t, command: 'dsh plugin add ' + data.migrationSpec }),
               h('p', { style: S.hint }, t('updateMigrateAfter')))
             : null,
 

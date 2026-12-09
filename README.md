@@ -7,10 +7,10 @@
 
 ## 安装
 
-在 DSH 中通过插件管理安装本仓库：
+通过 DSH 插件管理器安装时，将 Git 地址固定到完整的 40 位提交号。以下命令安装 v0.2.5，其他版本请使用对应的提交号：
 
 ```sh
-dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git
+dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#df0bf5f9b298d92174c6bb7fe08f6fe59a83be4c
 ```
 
 也可以在 **Plugins → Add plugin** 中填入同一个 Git 地址。旧包名的安装需要重新安装才能切换，参见[迁移说明](docs/PUBLISHING.md#4-迁移旧包名或本地链接安装)。
@@ -41,7 +41,7 @@ dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git
 
 设置页底部的「版本与更新」会读取公开仓库的最新提交与该提交里的 `package.json` 版本，并与本地版本比较：
 
-- **有新版本**：显示「安装 vX」。安装走 DSH 插件管理器 `updateBundle`，目标被固定到校验过的那一次提交（`<仓库>#<40 位 commit>`）；失败会回滚到原版本，需要重启时会明确提示。
+- **有新版本**：显示「安装 vX」。安装走 DSH 插件管理器 `updateBundle`，目标被固定到校验过的那一次提交（`<仓库>#<40 位 commit>`）；失败后会报告原版本恢复结果，需要重启时会明确提示。
 - **已是最新 / 本地更新**：只显示状态，不提供安装。
 - **本地链接安装**（`link:` 或路径安装）：无法原地升级，页面给出一次性的迁移命令；迁移为 Git 安装后即可使用页内一键更新。
 - **检查失败**（无网络、API 限流、仓库为空）：显示可读原因，可以重试。

@@ -360,3 +360,21 @@ test('installedVersion reads the real package.json beside the module', () => {
   const v = installedVersion()
   assert.match(v, /^\d+\.\d+\.\d+/)
 })
+
+test('rollback result distinguishes an active restore, pending restart and unsuccessful recovery', async () => {
+  for (const [application, expected] of [
+    ['applied', /previous version was restored/],
+    ['restart-required', /Restart DSH to load it/],
+    ['failed', /could not be restored \(failed\).*restore diagnostic/],
+    ['cancelled', /could not be restored \(cancelled\)/],
+  ]) {
+    const manager = fakeManager({ updateResult: {
+      result: { application: 'failed', error: { diagnostic: 'new install failed' } },
+      restore: { application, error: { diagnostic: 'restore diagnostic' } },
+    } })
+    const result = await applyUpdate(manager, { version: '2.1.0', spec: GOOD_SPEC })
+    assert.equal(result.ok, false)
+    assert.equal(result.restored, application)
+    assert.match(result.message, expected)
+  }
+})

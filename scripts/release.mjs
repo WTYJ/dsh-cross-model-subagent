@@ -66,6 +66,9 @@ function main(argv) {
   }
   const kind = args.find(value => !value.startsWith('--'))
   if (!kind) throw new Error('Usage: release.mjs patch|minor|major|<x.y.z> [--push]')
+  if (capture('git', ['branch', '--show-current']) !== 'main') {
+    throw new Error('Run the release from main so the updater can see the release commit.')
+  }
   const status = capture('git', ['status', '--porcelain'])
   if (status !== '') throw new Error('Commit or stash every change first: a release pins one clean commit.')
   verify()
@@ -76,7 +79,20 @@ function main(argv) {
   run('git', ['commit', '-m', `release: v${version}`])
   run('git', ['tag', `v${version}`])
   if (args.includes('--push')) {
-    run('git', ['push', '--atomic', 'origin', 'HEAD', `refs/tags/v${version}`])
+    const main = 'refs/heads/main'
+    const tag = `refs/tags/v${version}`
+    const commit = capture('git', ['rev-parse', 'HEAD'])
+    if (capture('git', ['rev-parse', main]) !== commit || capture('git', ['rev-parse', tag + '^{commit}']) !== commit) {
+      throw new Error('The local main and release tag must both point to the release commit.')
+    }
+    run('git', ['push', '--atomic', 'origin', `${commit}:${main}`, `${tag}:${tag}`])
+    const refs = new Map(capture('git', ['ls-remote', 'origin', main, tag, tag + '^{}']).split('\n').map(line => {
+      const [sha, ref] = line.split('\t')
+      return [ref, sha]
+    }))
+    if (refs.get(main) !== commit || (refs.get(tag + '^{}') ?? refs.get(tag)) !== commit) {
+      throw new Error('Remote main and the release tag could not be verified at the release commit.')
+    }
   }
   console.log(`Released v${version}. Installed copies will see it after the commit reaches main.`)
 }

@@ -44,6 +44,7 @@ test('a profile holding an older package name is still recognised', async () => 
   // A link install cannot upgrade in place, so the page offers migration instead of a button.
   assert.equal(status.canSelfUpdate, false)
   assert.equal(status.installedSource.kind, 'link')
+  assert.equal(status.migrationSpec, REPOSITORY.git + '#' + SHA)
 })
 
 test('the canonical name wins when both names are present', async () => {
@@ -103,4 +104,13 @@ test('a stripped link path is still reported as a link install that cannot self-
 
 test('a link copy is blocked from self-updating even when it is current', () => {
   assert.equal(selfUpdateBlocker({ kind: 'link' }, SHA), 'link-install')
+})
+
+test('migration pins the checked commit for unpinned Git installs, including the current version', async () => {
+  const manager = fakeManager([{ name: PACKAGE_NAME, version: '0.2.0', source: REPOSITORY.git }])
+  const status = await updateStatus(manager, [PACKAGE_NAME], { fetchImpl: fakeFetch('0.2.0') })
+  assert.equal(status.canSelfUpdate, false)
+  assert.equal(status.migrationSpec, REPOSITORY.git + '#' + SHA)
+  const failed = await updateStatus(manager, [PACKAGE_NAME], { fetchImpl: () => { throw new Error('offline') } })
+  assert.equal(failed.migrationSpec, null)
 })

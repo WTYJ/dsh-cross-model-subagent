@@ -29,15 +29,15 @@ node scripts/release.mjs patch --push     # 或 minor / major / 2.2.0
 
 ## 3. 用户如何安装与更新
 
-**首次安装**（任选其一）：
+**首次安装**使用固定到发布提交的 Git 地址。下面以 v0.2.5 为例，安装其他版本时替换为对应的完整 40 位提交号：
 
 ```sh
-dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git
+dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#df0bf5f9b298d92174c6bb7fe08f6fe59a83be4c
 ```
 
 或 **Plugins → Add plugin** 填入同一个地址。
 
-**后续更新**：打开「模型分工」设置页底部的「版本与更新」，页面自动读取仓库最新提交与版本号；显示新版本时点「安装 vX」。安装由 DSH 插件管理器执行，目标固定到检查过的那一次提交，失败会回滚，需要重启时页面会说明。
+**后续更新**：打开「模型分工」设置页底部的「版本与更新」，页面自动读取仓库最新提交与版本号；显示新版本时点「安装 vX」。安装由 DSH 插件管理器执行，目标固定到检查过的那一次提交，失败时会报告恢复结果及是否需要重启。
 
 ## 4. 迁移旧包名或本地链接安装
 

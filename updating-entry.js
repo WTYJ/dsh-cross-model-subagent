@@ -90,7 +90,7 @@ export function mountUpdater(ctx, config, { route = ROUTE, registerTool = true, 
         const { latestVersion, latestCommit, publishedAt, notes, fetchAttempts } = result
         cache = { at: Date.now(), payload: { latestVersion, latestCommit, publishedAt, notes, fetchAttempts } }
       }
-      if (LOCAL_PREVIEW) return { ...result, action, localPreview: true }
+      if (LOCAL_PREVIEW) return { ...result, action, localPreview: true, migrationSpec: null, canSelfUpdate: false, spec: null }
       if (result.installed && result.name !== PACKAGE_NAME) {
         return { ...result, action, canSelfUpdate: false, spec: null,
           reason: `This copy uses the former package name ${result.name}. Reinstall from ${REPOSITORY.url} to switch to ${PACKAGE_NAME}.` }
