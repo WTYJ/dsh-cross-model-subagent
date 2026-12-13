@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Model delegation",
-    "description": "Open Model delegation in the sidebar to set a global or per-session model for ordinary subagents. When a new member joins a session with Agent Teams enabled, the notice shows the main agent’s model and confirmed member models. Open settings takes you to that session. If you choose Don’t show again, you can restore the notice under Team notifications. The settings page also checks for and installs new releases."
+    "description": "Open Model delegation in the sidebar to manage DSH-synced Subagent default models, model selection allowlists, recursion/parallelism limits, Agent Teams toggles, and new-member model confirmation notices in one place; also checks for and installs new releases."
   }
 }

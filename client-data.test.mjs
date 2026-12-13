@@ -6,16 +6,29 @@ import vm from 'node:vm'
 // Evaluate only the pure data block. No module loader, React, browser, or DOM is simulated.
 const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
 const pure = source.split('// BEGIN PURE HELPERS')[1].split('// END PURE HELPERS')[0]
-const helpers = vm.runInNewContext(`(() => { ${pure}; return { routeKey, routeFromKey, sessionRows, defaultValue, sessionValue, replaceSession, beginEdit, isDirty, GLOBAL_GROUPS, rebaseDraft, draftOverlaps, globalOps, acceptedWrite, observeTeam, teamNotifications, teamMemberLookupIds, teamMemberBatch } })()`)
+const helpers = vm.runInNewContext(`(() => { ${pure}; return { routeKey, routeFromKey, sessionRows, defaultValue, allowlistValue, toggleAllowedRoute, allowlistOps, limitsValue, parseLimit, limitsOps, beginEdit, isDirty, rebaseDraft, draftOverlaps, globalOps, acceptedWrite, observeTeam, teamNotifications, teamMemberLookupIds, teamMemberBatch } })()`)
 const plain = value => JSON.parse(JSON.stringify(value))
 
-test('client session rows use id, keep titles/current status and filter subagents', () => {
-  const rows = helpers.sessionRows({ ids: ['a', 'b', 'child'], byId: {
-    a: { id: 'a', sessionId: 'wrong-wire-field', displayTitle: 'Conversation', retainedBy: { mainView: 1 } },
-    b: { id: 'b', title: 'Other' }, child: { id: 'child', origin: 'subagent' },
-  } })
-  assert.deepEqual(plain(rows), [{ id: 'a', title: 'Conversation', current: true }, { id: 'b', title: 'Other', current: false }])
+test('client session rows use id, keep titles/current status, projections, and filter subagents', () => {
+  const rows = helpers.sessionRows({
+    ids: ['a', 'b', 'child'],
+    byId: {
+      a: { id: 'a', sessionId: 'wrong-wire-field', displayTitle: 'Conversation', retainedBy: { mainView: 1 } },
+      b: { id: 'b', title: 'Other' },
+      child: { id: 'child', origin: 'subagent' },
+    },
+    projectionsBySession: {
+      a: { values: { agentTeam: { enabled: true }, modelSelection: { lastUsed: { provider: 'ds', model: 'A' } } } },
+      b: { values: { agentTeam: { enabled: false }, modelSelection: { lastUsed: null } } },
+    },
+  })
+  assert.deepEqual(plain(rows), [
+    { id: 'a', title: 'Conversation', current: true, teamEnabled: true, hasModelRequest: true },
+    { id: 'b', title: 'Other', current: false, teamEnabled: false, hasModelRequest: false },
+  ])
+  assert.deepEqual(plain(helpers.sessionRows(undefined)), [])
 })
+
 test('team notices ignore the loaded catalog and collect only newly started members', () => {
   const old = { id: 'old' }, a = { id: 'a' }, b = { id: 'b' }
   const baseline = helpers.observeTeam(null, true, [old])
@@ -88,69 +101,63 @@ test('refresh distinguishes a failed member batch from models still awaiting con
   assert.deepEqual(known.get('cached'), previousRoute)
 })
 
-test('initially missing list is safe and does not claim a session exists', () => {
-  assert.deepEqual(plain(helpers.sessionRows(undefined)), [])
-})
 test('route keys round-trip slash and delimiter-containing exact model ids', () => {
   const route = { provider: 'provider/name', model: 'workbuddy/model\u0000id' }
   assert.deepEqual(plain(helpers.routeFromKey(helpers.routeKey(route))), route)
   assert.notEqual(helpers.routeKey({ provider: 'a/b', model: 'c' }), helpers.routeKey({ provider: 'a', model: 'b/c' }))
 })
-test('absent session override inherits global defaults', () => {
-  assert.deepEqual(plain(helpers.sessionValue({ sessionDefaults: [] }, 'a')), { mode: 'inherit', provider: '', model: '' })
+
+test('defaultValue and globalOps operate only on native defaultModel', () => {
+  assert.deepEqual(plain(helpers.defaultValue({ enabled: true, allowedModels: [{ provider: 'p', model: 'm' }] })),
+    { routingEnabled: false, defaultProvider: '', defaultModel: '' })
+  assert.deepEqual(plain(helpers.defaultValue({ defaultModel: { provider: 'ds', model: 'flash' } })),
+    { routingEnabled: true, defaultProvider: 'ds', defaultModel: 'flash' })
+  const off = { routingEnabled: false, defaultProvider: '', defaultModel: '' }
+  const routeA = { routingEnabled: true, defaultProvider: 'ds', defaultModel: 'A' }
+  assert.deepEqual(plain(helpers.globalOps(off, routeA)), [
+    { op: 'set', path: ['defaultModel'], value: { provider: 'ds', model: 'A' } },
+  ])
+  assert.deepEqual(plain(helpers.globalOps(routeA, { ...routeA, routingEnabled: false })), [
+    { op: 'unset', path: ['defaultModel'] },
+  ])
 })
-test('session override is one route and unrelated sessions survive replacement', () => {
-  const entries = [{ sessionId: 'a', mode: 'route', provider: 'p', model: 'old' }, { sessionId: 'b', mode: 'parent', provider: '', model: '' }]
-  const result = helpers.replaceSession(entries, 'a', { mode: 'route', provider: 'p', model: 'new' })
-  assert.deepEqual(plain(result), [entries[1], { sessionId: 'a', mode: 'route', provider: 'p', model: 'new' }])
-  assert.equal(entries[0].model, 'old')
+
+test('allowlistValue, toggleAllowedRoute, and allowlistOps operate only on enabled and allowedModels', () => {
+  const initial = helpers.allowlistValue({ enabled: false, allowedModels: [{ provider: 'ds', model: 'A' }], defaultModel: { provider: 'ds', model: 'B' } })
+  assert.deepEqual(plain(initial), { enabled: false, allowedModels: [{ provider: 'ds', model: 'A' }] })
+  const added = helpers.toggleAllowedRoute(initial.allowedModels, { provider: 'ds', model: 'B' })
+  assert.deepEqual(plain(added), [{ provider: 'ds', model: 'A' }, { provider: 'ds', model: 'B' }])
+  const removed = helpers.toggleAllowedRoute(added, { provider: 'ds', model: 'A' })
+  assert.deepEqual(plain(removed), [{ provider: 'ds', model: 'B' }])
+  assert.deepEqual(plain(helpers.allowlistOps(initial, { enabled: true, allowedModels: removed })), [
+    { op: 'set', path: ['enabled'], value: true },
+    { op: 'set', path: ['allowedModels'], value: [{ provider: 'ds', model: 'B' }] },
+  ])
 })
-test('clear removes only selected override, and parent strips obsolete route fields', () => {
-  const entries = [{ sessionId: 'a', mode: 'route', provider: 'p', model: 'm' }, { sessionId: 'b', mode: 'parent' }]
-  assert.deepEqual(plain(helpers.replaceSession(entries, 'a', { mode: 'inherit' })), [entries[1]])
-  assert.deepEqual(plain(helpers.replaceSession(entries, 'a', { mode: 'parent', provider: 'p', model: 'm' })), [entries[1], { sessionId: 'a', mode: 'parent', provider: '', model: '' }])
+
+test('limitsValue, parseLimit, and limitsOps validate and emit native subagent limit mutations', () => {
+  assert.deepEqual(plain(helpers.limitsValue({})), { maxDepth: '1', maxActiveSubagents: '8' })
+  assert.equal(helpers.parseLimit('0', 0), 0)
+  assert.equal(helpers.parseLimit('0', 1), null)
+  assert.equal(helpers.parseLimit('-1', 0), null)
+  assert.equal(helpers.parseLimit('2.5', 0), null)
+  assert.deepEqual(plain(helpers.limitsOps({ maxDepth: '1', maxActiveSubagents: '8' }, { maxDepth: '2', maxActiveSubagents: '8' })), [
+    { op: 'set', path: ['maxDepth'], value: 2 },
+  ])
+  assert.equal(helpers.limitsOps({ maxDepth: '1', maxActiveSubagents: '8' }, { maxDepth: '1', maxActiveSubagents: '0' }), null)
 })
-test('editing keeps initial revision and baseline when the Host changes mid-draft', () => {
+
+test('editing keeps initial revision and rebasing preserves draft on latest revision', () => {
   const first = helpers.beginEdit(null, { model: 'old' }, 7, { model: 'draft' })
   const next = helpers.beginEdit(first, { model: 'external' }, 8, { model: 'updated draft' })
   assert.equal(next.revision, 7)
   assert.deepEqual(plain(next.baseline), { model: 'old' })
   assert.equal(helpers.isDirty(next), true)
-})
-test('rebasing a global toggle preserves and does not submit a concurrently changed model', () => {
-  const before = { routingEnabled: true, defaultProvider: 'p', defaultModel: 'old' }
-  const current = { ...before, defaultModel: 'external' }
-  const edit = helpers.beginEdit(null, before, 1, { ...before, routingEnabled: false })
-  assert.equal(helpers.draftOverlaps(edit, current, helpers.GLOBAL_GROUPS), false)
-  const rebased = helpers.rebaseDraft(edit, current, 2, helpers.GLOBAL_GROUPS)
-  assert.equal(rebased.revision, 2)
-  assert.equal(rebased.value.defaultModel, 'external')
-  assert.deepEqual(plain(helpers.globalOps(rebased.baseline, rebased.value)), [
-    { op: 'set', path: ['routingEnabled'], value: false },
-  ])
-})
-
-test('rebasing competing model changes keeps the explicitly chosen route as a pair', () => {
-  const before = { routingEnabled: true, defaultProvider: 'p', defaultModel: 'old' }
-  const draft = { ...before, defaultModel: 'draft' }
-  const current = { ...before, defaultProvider: 'other', defaultModel: 'external' }
-  const edit = helpers.beginEdit(null, before, 1, draft)
-  assert.equal(helpers.draftOverlaps(edit, current, helpers.GLOBAL_GROUPS), true)
-  const rebased = helpers.rebaseDraft(edit, current, 2, helpers.GLOBAL_GROUPS)
-  assert.deepEqual(plain(helpers.globalOps(rebased.baseline, rebased.value)), [
-    { op: 'set', path: ['defaultProvider'], value: 'p' },
-    { op: 'set', path: ['defaultModel'], value: 'draft' },
-  ])
-  assert.equal(helpers.rebaseDraft(edit, draft, 2, helpers.GLOBAL_GROUPS), null)
-})
-
-test('a toggle returned to baseline is not dirty; false mutation is never accepted', () => {
-  assert.equal(helpers.isDirty(helpers.beginEdit(null, false, 1, false)), false)
-  assert.equal(helpers.isDirty(helpers.beginEdit(null, false, 1, true)), true)
+  assert.equal(helpers.draftOverlaps(first, { model: 'external' }), true)
+  const rebased = helpers.rebaseDraft(first, { model: 'external' }, 8)
+  assert.equal(rebased.revision, 8)
+  assert.deepEqual(plain(rebased.value), { model: 'draft' })
+  assert.equal(helpers.rebaseDraft(first, { model: 'draft' }, 8), null)
   for (const result of [false, undefined, null, {}, 1]) assert.equal(helpers.acceptedWrite(result), false)
   assert.equal(helpers.acceptedWrite(true), true)
-})
-test('legacy allowlist and sessionRoutesJson never determine execution defaults', () => {
-  assert.deepEqual(plain(helpers.defaultValue({ enabled: true, allowedModels: [{ provider: 'p', model: 'm' }], sessionRoutesJson: '{}' })),
-    { routingEnabled: false, defaultProvider: '', defaultModel: '' })
 })

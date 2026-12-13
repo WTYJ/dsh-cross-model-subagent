@@ -1,12 +1,12 @@
 {
   "name": "dsh-cross-model-subagent",
-  "version": "0.2.6",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "repository": { "type": "git", "url": "git+https://github.com/WTYJ/dsh-cross-model-subagent.git" },
   "homepage": "https://github.com/WTYJ/dsh-cross-model-subagent",
   "license": "MIT",
-  "description": "Set global or per-session models for native subagents and see confirmed agent models when new Agent Teams members join. Check for and install updates from the settings page.",
+  "description": "DSH 0.3+ native-synced control center for Subagent default models, model selection allowlists, recursion/parallelism limits, Agent Teams toggles, new-member model notices, and in-page Git updates.",
   "previousNames": [
     "@wtyj/dsh-cross-model-subagent",
     "@local/dsh-cross-model-subagent"

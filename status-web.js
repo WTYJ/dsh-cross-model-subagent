@@ -4,7 +4,7 @@ const TEAM_MODELS_ROUTE = '/model-delegation/team-models'
 const loopback = /^(?:::1|(?:::ffff:)?127(?:\.\d{1,3}){3})$/i
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 160
 
-function registerSummaryRoute(ctx, path, read) {
+function registerSummaryRoute(ctx, path, read, { requireSessionId = true } = {}) {
   ctx.inject(['webServer'], webCtx => {
     const server = webCtx.webServer
     webCtx.effect(() => server.register({
@@ -28,7 +28,7 @@ function registerSummaryRoute(ctx, path, read) {
         }
         const query = new URL(req.url, origin).searchParams
         const id = query.get('sessionId')
-        if (!validId(id)) return respond(400, { ok: false })
+        if (requireSessionId ? !validId(id) : (id !== null && !validId(id))) return respond(400, { ok: false })
         const aborted = new AbortController()
         const close = () => aborted.abort()
         res.once('close', close)
@@ -54,12 +54,13 @@ export function registerStatusRoute(ctx, readStatus) {
       application: status.application,
       parentRoute: status.parentRoute,
       selection: status.selection,
+      nativeDefaultModel: status.nativeDefaultModel ?? null,
+      nativeSettingsAvailable: status.nativeSettingsAvailable === true,
       nativeToolPresent: status.nativeToolPresent,
       presetId: status.presetId,
       configurationInvalid: !!status.configurationError,
-      mountFailed: !!status.installationError,
     }
-  })
+  }, { requireSessionId: false })
 }
 
 function modelIdentity(route) {
@@ -67,18 +68,23 @@ function modelIdentity(route) {
     ? { provider: route.provider, model: route.model } : null
 }
 
-/** A fork can carry its parent's request history. Only inspect the child's own events. */
-export function recordedModel(session) {
-  const events = session.ownEvents()
+/** Scan a list of a session's own events from newest to oldest for its confirmed model. */
+export function recordedModelFromEvents(events) {
+  if (!Array.isArray(events)) return null
   for (let index = events.length - 1; index >= 0; index--) {
-    const { type, data } = events[index]
-    const route = type === 'request/header' ? data.header.config
+    const { type, data } = events[index] ?? {}
+    const route = type === 'request/header' ? data?.header?.config
       : type === 'request/context' ? data
-        : type === 'assistant/message' && data.message.source.kind === 'model' ? data.message.source : null
+        : type === 'assistant/message' && data?.message?.source?.kind === 'model' ? data.message.source : null
     const model = modelIdentity(route)
     if (model) return model
   }
   return null
+}
+
+/** A fork can carry its parent's request history. Only inspect the child's own events. */
+export function recordedModel(session) {
+  return recordedModelFromEvents(session.ownEvents())
 }
 
 export async function readTeamModels(ctx, id, requestedIds, signal) {
@@ -100,7 +106,17 @@ export async function readTeamModels(ctx, id, requestedIds, signal) {
     try {
       const child = ctx.agents.get(childId)
       if (child) return { id: childId, route: recordedModel(child.session) }
-      if (query) return { id: childId, route: (await query.inspectSession(childId, recordedModel, signal)) ?? null }
+      if (typeof query?.readSession === 'function') {
+        const snapshot = await query.readSession(childId)
+        signal.throwIfAborted()
+        const events = Array.isArray(snapshot?.events) ? snapshot.events : []
+        const start = Number.isInteger(snapshot?.inheritedEventCount) && snapshot.inheritedEventCount > 0
+          ? snapshot.inheritedEventCount : 0
+        return { id: childId, route: recordedModelFromEvents(events.slice(start)) }
+      }
+      if (typeof query?.inspectSession === 'function') {
+        return { id: childId, route: (await query.inspectSession(childId, recordedModel, signal)) ?? null }
+      }
     } catch {
       signal.throwIfAborted()
     }

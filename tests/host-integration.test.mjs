@@ -9,187 +9,294 @@ import { buildGitSpec } from '../updating.js'
 const installed = async name => import(pathToFileURL(host.resolveInstalled(name)).href)
 const { Context } = await installed('@deepseek-ai/cordis')
 const { ToolsService } = await installed('@deepseek-ai/dsh-tools')
+const nativeRegistry = await installed('@deepseek-ai/dsh-tool-registry-native')
 const { createScope, bindScopeParent } = await installed('@deepseek-ai/dsh-scope')
-const native = await installed('@deepseek-ai/dsh-tool-subagent')
+const nativeSubagent = await installed('@deepseek-ai/dsh-tool-subagent')
 
-// Real Cordis, registry, scope shadowing and official native tool. Only the
-// outside-world catalog, projection and activation services are controlled.
-async function fixture({ nativeConfig = {}, teamsAvailable = true, teamFailure } = {}) {
-  let ctx = new Context()
+// Real Cordis, ToolsService, native tool registry, scope hierarchy, and official
+// DSH 0.3 `dsh-tool-subagent`. Verifies zero tool wrapping + native defaultModel.
+async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled = false } = {}) {
+  const rootCtx = new Context()
+  let ctx = rootCtx
   const live = []
   const activations = []
   const preflights = []
   const teamChanges = []
+  const promptContexts = []
   const roots = new Map()
   const bindings = new Map()
-  const providers = new Map([['spawn', { name: 'spawn', capabilities: { agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true }, inheritsParentContext: false, prepareContinuable: async () => ({}) }]])
-  ctx.provide('systemPrompt', { tools() {}, section() {}, context() {}, getSectionOrder: () => 1, getContextOrder: () => 1 })
-  ctx.provide('sessionProjections', { register: async () => ({ stateOf: session => session.policy ?? null }) })
+  const providers = new Map([['spawn', {
+    name: 'spawn',
+    capabilities: { agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true },
+    inheritsParentContext: false,
+    continuable: true,
+  }]])
+  const nativeState = {
+    enabled: false,
+    allowedModels: [],
+    defaultModel: { provider: 'ds', model: 'A' },
+  }
+  const limitsState = {
+    maxDepth: 2,
+    maxActiveSubagents: 4,
+  }
+
+  ctx.provide('systemPrompt', {
+    tools() {},
+    section() {},
+    context(entry) { promptContexts.push(entry); return () => {} },
+    getSectionOrder: () => 1,
+    getContextOrder: () => 120,
+  })
   ctx.provide('llm', {
     listProviders: () => [{ id: 'gpt', name: 'GPT' }, { id: 'ds', name: 'DS' }],
     listModels: async provider => provider === 'ds' ? [{ id: 'A' }, { id: 'B' }] : [{ id: 'parent' }],
     resolveCallConfig: async (route, signal) => { signal?.throwIfAborted(); preflights.push({ ...route }); return route },
   })
   ctx.provide('agents', { list: () => [...live], get: id => live.find(agent => agent.id === id) })
-  if (teamsAvailable) ctx.provide('agentTeams', { setEnabled: async (...args) => {
-    if (teamFailure) throw teamFailure
-    teamChanges.push(args)
-  } })
+  if (teamsAvailable) {
+    ctx.provide('agentTeams', {
+      isEnabled: () => teamAlreadyEnabled,
+      setEnabled: async (...args) => {
+        if (teamFailure) throw teamFailure
+        teamChanges.push(args)
+      },
+    })
+  }
   ctx.provide('subagents', {
+    get maxActiveSubagents() { return limitsState.maxActiveSubagents },
     getProvider: name => providers.get(name),
-    resolveMaxDepth: configured => configured === 'provider-managed' ? undefined : configured ?? 2,
+    resolveMaxDepth: configured => configured === 'provider-managed' ? undefined : configured ?? limitsState.maxDepth,
     rootOf: agent => roots.get(agent) ?? agent,
     startActivation: async spec => { activations.push(spec); return { name: spec.name ?? 'child', childId: 'child-id' } },
   })
-  const tools = ctx.plugin(ToolsService)
-  await tools
-  const harness = ctx.plugin({ inject: teamsAvailable ? [...host.inject, 'agentTeams'] : host.inject, apply() {} })
+  ctx.provide('subagentModelSelection', {
+    defaultRoute: () => nativeState.defaultModel ? { ...nativeState.defaultModel } : undefined,
+    allowedRoutes: () => {
+      if (!nativeState.enabled) return undefined
+      if (nativeState.allowedModels.length === 0) throw new Error('enabled subagent model selection requires at least one allowed model')
+      return nativeState.allowedModels.map(route => ({ ...route }))
+    },
+  })
+  ctx.provide('settings', {
+    describe() {
+      return [
+        { ns: host.NATIVE_MODEL_SETTINGS_NS, value: { ...nativeState, allowedModels: [...nativeState.allowedModels] } },
+        { ns: host.NATIVE_SUBAGENT_NS, value: { ...limitsState } },
+      ]
+    },
+    async mutate(ns, ops) {
+      if (ns === host.NATIVE_MODEL_SETTINGS_NS) {
+        for (const op of ops) {
+          if (op.op === 'set' && op.path[0] === 'defaultModel') nativeState.defaultModel = { ...op.value }
+          else if (op.op === 'unset' && op.path[0] === 'defaultModel') nativeState.defaultModel = undefined
+          else if (op.op === 'set' && op.path[0] === 'enabled') nativeState.enabled = op.value
+          else if (op.op === 'set' && op.path[0] === 'allowedModels') nativeState.allowedModels = op.value.map(r => ({ ...r }))
+        }
+        return
+      }
+      if (ns === host.NATIVE_SUBAGENT_NS) {
+        for (const op of ops) {
+          if (op.op === 'set' && op.path[0] === 'maxDepth') limitsState.maxDepth = op.value
+          else if (op.op === 'unset' && op.path[0] === 'maxDepth') limitsState.maxDepth = 1
+          else if (op.op === 'set' && op.path[0] === 'maxActiveSubagents') limitsState.maxActiveSubagents = op.value
+          else if (op.op === 'unset' && op.path[0] === 'maxActiveSubagents') limitsState.maxActiveSubagents = 8
+        }
+        return
+      }
+      throw new Error(`Unexpected namespace: ${ns}`)
+    },
+  })
+
+  await ctx.plugin(ToolsService)
+  await ctx.plugin(nativeRegistry)
+  const harness = ctx.plugin({
+    inject: teamsAvailable
+      ? [...host.inject, 'agentTeams', 'subagentModelSelection', 'settings']
+      : [...host.inject, 'subagentModelSelection', 'settings'],
+    apply() {},
+  })
   await harness
   ctx = harness.ctx
+
   const presetKey = {}
   const preset = createScope(ctx, presetKey)
-  const nativeMount = preset.ctx.plugin(native, { provider: 'spawn', modelSelection: true, modelDiscovery: true, toolName: 'subagent', ...nativeConfig })
-  await nativeMount
-  const fork = { name: 'subagent_fork', description: 'unchanged fork', parameters: { type: 'object' }, output: { schema: { type: 'object' }, render: () => [] }, execute: async () => ({ original: true }) }
+  await preset.ctx.plugin(nativeSubagent, { provider: 'spawn', modelSelection: true, modelDiscovery: true, toolName: 'subagent' })
+  const fork = {
+    name: 'subagent_fork',
+    description: 'unchanged fork',
+    parameters: { type: 'object' },
+    output: { schema: { type: 'object' }, render: () => [] },
+    execute: async () => ({ original: true }),
+  }
   preset.ctx.tools.register(fork)
-  function agent(id, origin) {
-    const value = { id, options: { provider: 'gpt', model: 'parent', reasoningEffort: 'high' }, session: { header: { id, agentPreset: 'standard', ...(origin ? { origin } : {}) }, firstLiveSeq: 0, requestHeader: () => ({ config: { provider: 'gpt', model: 'parent', reasoningEffort: 'high' } }), snapshotEvents: () => [] }, model: { current: () => ({ provider: 'gpt', model: 'parent' }) } }
+
+  function agent(id, { origin, presetId = 'standard', scopeParent = presetKey } = {}) {
+    const value = {
+      id,
+      options: { provider: 'gpt', model: 'parent', reasoningEffort: 'high' },
+      session: {
+        header: { id, agentPreset: presetId, ...(origin ? { origin } : {}) },
+        firstLiveSeq: 0,
+        snapshotEvents: () => [],
+      },
+      model: { current: () => ({ provider: 'gpt', model: 'parent' }) },
+    }
     const scope = createScope(ctx, value)
-    bindings.set(value, bindScopeParent(value, presetKey))
+    if (scopeParent) bindings.set(value, bindScopeParent(value, scopeParent))
     value.ctx = scope.ctx
     live.push(value)
     return value
   }
-  const config = { routingEnabled: true, defaultProvider: 'ds', defaultModel: 'A', sessionDefaults: [], forceAgentTeams: true, sessionRoutesJson: '{}' }
+
+  const config = { forceAgentTeams: true, muteTeamNotice: false }
   const existing = agent('existing')
   const original = ctx.tools.get('subagent', existing)
   const owner = ctx.plugin({ inject: host.inject, apply: inner => host.apply(inner, config) })
   await owner
+
   async function run(target, args = {}, definition = ctx.tools.get('subagent', target)) {
     return definition.execute({ description: 'test worker', prompt: 'work', ...args }, { agent: target, signal: new AbortController().signal })
   }
-  return { ctx, config, existing, original, owner, fork, agent, roots, activations, preflights, teamChanges, run, bindings, presetKey }
+
+  return { rootCtx, ctx, config, nativeState, limitsState, existing, original, owner, fork, agent, roots, activations, preflights, teamChanges, promptContexts, run }
 }
 
-test('host composes official native subagent with live defaults and owned scope', async t => {
+test('companion never wraps native subagent and delegates defaultModel directly to DSH native settings', async t => {
   const f = await fixture()
-  t.after(() => f.ctx.root.fiber.dispose())
-  const { ctx, existing, config, owner } = f
+  t.after(() => f.rootCtx.fiber.dispose())
+  const { ctx, existing, nativeState, owner } = f
+
+  // Native subagent tool is NOT wrapped or shadowed.
   const definition = ctx.tools.get('subagent', existing)
-  assert.notEqual(definition, f.original, 'existing root shadows preset native tool')
+  assert.equal(definition, f.original, 'plugin must not replace or wrap native subagent tool')
   assert.equal(ctx.tools.get('subagent_fork', existing), f.fork)
   assert.equal(f.teamChanges.length, 0, 'loading plugin does not alter existing session teams')
 
-  const toolSet = await ctx.tools.resolve({ agent: existing, modelSelection: { provider: 'gpt', model: 'parent' }, signal: new AbortController().signal })
-  assert.equal(toolSet.view(existing).get('subagent'), definition)
+  // Native tool reads native defaultModel live.
   await f.run(existing, {}, definition)
-  assert.deepEqual(f.activations.at(-1).agentOptions, { provider: 'ds', model: 'A' })
-  assert.equal(f.activations.at(-1).maxDepth, 2)
-  assert.equal(f.activations.at(-1).delivery, 'parent')
-  assert.equal(f.activations.at(-1).parent, existing)
+  assert.deepEqual(f.activations.at(-1).agentOptions, { provider: 'ds', model: 'A', reasoningEffort: undefined })
 
-  config.defaultModel = 'B'
-  await f.run(existing, {}, toolSet.view(existing).get('subagent'))
-  assert.deepEqual(f.activations.at(-1).agentOptions, { provider: 'ds', model: 'B' })
-  config.routingEnabled = false
+  // Configure via plugin tool mutates native subagent-model-selection-settings directly.
+  const configure = ctx.tools.get('cross_model_subagent_configure', existing)
+  const statusTool = ctx.tools.get('cross_model_subagent_status', existing)
+  const exec = { agent: existing, signal: new AbortController().signal }
+
+  const updated = await configure.execute({ mode: 'route', provider: 'ds', model: 'B' }, exec)
+  assert.equal(updated.ok, true)
+  assert.deepEqual(nativeState.defaultModel, { provider: 'ds', model: 'B' })
   await f.run(existing, {}, definition)
-  assert.equal(f.activations.at(-1).agentOptions, undefined, 'clear delegates native parent inheritance')
-  assert.equal(ctx.tools.get('subagent', existing), definition, 'updates never replace cached definition')
+  assert.deepEqual(f.activations.at(-1).agentOptions, { provider: 'ds', model: 'B', reasoningEffort: undefined })
 
-  config.routingEnabled = true
-  await assert.rejects(f.run(existing, { provider: 'ds', model: 'A' }), /not allowed for this Session/)
-  existing.session.policy = [{ provider: 'ds', model: 'A' }]
+  // Explicit model selection remains governed by live native allowlist and editable via plugin tool.
+  await assert.rejects(f.run(existing, { provider: 'ds', model: 'A' }), /not allowed by the current subagent model selection setting/)
+  const allowResult = await configure.execute({ allowModelSelection: true, allowedModels: [{ provider: 'ds', model: 'A' }] }, exec)
+  assert.equal(allowResult.ok, true)
+  assert.equal(nativeState.enabled, true)
+  assert.deepEqual(nativeState.allowedModels, [{ provider: 'ds', model: 'A' }])
   await f.run(existing, { provider: 'ds', model: 'A' })
   assert.deepEqual(f.activations.at(-1).agentOptions, { provider: 'ds', model: 'A', reasoningEffort: undefined })
-  await assert.rejects(f.run(existing, { reasoning_effort: 'high' }), /requires both/)
 
-  const fresh = f.agent('fresh')
-  await ctx.serial('agent/created', { agent: fresh, source: 'startup' })
-  await f.run(fresh)
-  assert.deepEqual(f.activations.at(-1).agentOptions, { provider: 'ds', model: 'B' })
-  assert.equal(f.teamChanges.length, 1)
-  const resumed = f.agent('resumed')
-  await ctx.serial('agent/created', { agent: resumed, source: 'resume' })
-  assert.equal(f.teamChanges.length, 1, 'resume never forces teams')
-  const child = f.agent('child', 'subagent')
-  f.roots.set(child, existing)
-  await ctx.serial('agent/created', { agent: child, source: 'startup' })
-  assert.equal(ctx.tools.get('subagent', child), f.original, 'child uses original preset tool')
-  assert.equal(ctx.tools.get('subagent_fork', fresh), f.fork)
-  const cordis = f.agent('cordis-root')
-  cordis.session.header.agentPreset = 'cordis'
-  await ctx.serial('agent/created', { agent: cordis, source: 'resume' })
-  assert.notEqual(ctx.tools.get('subagent', cordis), f.original, 'the shipped cordis preset supports worker defaults')
-  const custom = f.agent('custom-root')
-  custom.session.header.agentPreset = 'custom-external-backend'
-  await ctx.serial('agent/created', { agent: custom, source: 'resume' })
-  assert.equal(ctx.tools.get('subagent', custom), f.original, 'unrecognized presets keep their own backend and tool configuration')
+  // Subagent recursion depth & parallelism limits are editable and synced with native subagent settings.
+  const limitResult = await configure.execute({ maxDepth: 3, maxActiveSubagents: 6 }, exec)
+  assert.equal(limitResult.ok, true)
+  assert.deepEqual(f.limitsState, { maxDepth: 3, maxActiveSubagents: 6 })
+  assert.deepEqual(limitResult.limits, { maxDepth: 3, maxActiveSubagents: 6 })
+  await configure.execute({ maxDepth: null, maxActiveSubagents: null }, exec)
+  assert.deepEqual(f.limitsState, { maxDepth: 1, maxActiveSubagents: 8 })
 
-  const statusTool = ctx.tools.get('cross_model_subagent_status', existing)
-  const configure = ctx.tools.get('cross_model_subagent_configure', existing)
-  const exec = { agent: existing, signal: new AbortController().signal }
-  assert.equal((await statusTool.execute({ sessionId: '   ' }, exec)).sessionId, 'existing')
-  assert.equal((await statusTool.execute({}, { signal: exec.signal })).sessionId, null)
-  assert.match((await configure.execute({ scope: 'global', mode: 'inherit' }, { signal: exec.signal })).error, /Global mode/)
-  assert.match((await configure.execute({ scope: 'session', mode: 'parent', sessionId: '   ' }, { signal: exec.signal })).error, /No target session/)
-  assert.match((await configure.execute({ scope: 'session', mode: 'parent', sessionId: 'child' }, exec)).error, /root sessions, not subagents/)
-  assert.match((await configure.execute({ scope: 'session', mode: 'route', provider: 'missing', model: 'A' }, exec)).error, /unavailable/)
-  assert.match((await configure.execute({ scope: 'session', mode: 'route', provider: 'ds', model: 'missing' }, exec)).error, /not advertised/)
-  assert.match((await configure.execute({ scope: 'session', mode: 'route', provider: 'ds', model: 'A' }, exec)).error, /not editable/)
+  // Status reflects live native defaultModel and live explicitModelPolicy.
+  const st = await statusTool.execute({ sessionId: '   ' }, exec)
+  assert.equal(st.sessionId, 'existing')
+  assert.equal(st.nativeSettingsAvailable, true)
+  assert.equal(st.application, 'next-subagent-call')
+  assert.deepEqual(st.nativeDefaultModel, { provider: 'ds', model: 'B' })
+  assert.deepEqual(st.explicitModelPolicy, [{ provider: 'ds', model: 'A' }])
 
-  await ctx.serial('agent/disposed', { agent: fresh })
+  // Clearing to parent unsets native defaultModel cleanly.
+  const cleared = await configure.execute({ scope: 'global', mode: 'parent' }, exec)
+  assert.equal(cleared.ok, true)
+  assert.equal(nativeState.defaultModel, undefined)
+  await f.run(existing, {}, definition)
+  assert.equal(f.activations.at(-1).agentOptions, undefined)
 
-  toolSet.dispose()
+  // Validation and error handling.
+  assert.match((await configure.execute({ mode: 'route', provider: 'missing', model: 'A' }, exec)).error, /unavailable/)
+  assert.match((await configure.execute({ mode: 'route', provider: 'ds', model: 'missing' }, exec)).error, /not advertised/)
+  assert.match((await configure.execute({ scope: 'session', mode: 'route', provider: 'ds', model: 'A' }, exec)).error, /Per-session/)
+
+  // Broken native allowlist (enabled with 0 routes) never crashes status.
+  nativeState.allowedModels = []
+  const brokenPolicyStatus = await statusTool.execute({}, exec)
+  assert.equal(brokenPolicyStatus.explicitModelPolicy, null)
+  assert.match(brokenPolicyStatus.explicitModelPolicyError, /at least one allowed model/)
+
+  // Unload cleans up plugin tools while leaving native tools untouched.
   await owner.dispose()
-  assert.equal(ctx.tools.get('subagent', existing), f.original, 'unload restores preset tool')
-  assert.equal(ctx.tools.get('subagent', fresh), f.original)
-  assert.equal(ctx.tools.get('subagent_fork', existing), f.fork)
+  assert.equal(ctx.tools.get('subagent', existing), f.original)
   assert.equal(ctx.tools.get('cross_model_subagent_configure', existing), undefined)
 })
 
-test('custom native settings retain their original delegation tool', async t => {
-  const f = await fixture({ nativeConfig: { agentOptions: { maxTokens: 768 } } })
-  t.after(() => f.ctx.root.fiber.dispose())
-  assert.equal(f.ctx.tools.get('subagent', f.existing), f.original)
-  await f.run(f.existing)
-  assert.deepEqual(f.activations.at(-1).agentOptions, { maxTokens: 768 })
+test('system prompt guidance supports standard, cordis, and ptc roots and skips children and chat presets', async t => {
+  const f = await fixture()
+  t.after(() => f.rootCtx.fiber.dispose())
+  const prompt = f.promptContexts.find(entry => entry.name === 'cross-model-worker-default')
+  assert.ok(prompt)
+
+  assert.match(prompt.text({ agent: f.existing }), /ds\/A/)
+
+  const ptc = f.agent('ptc-root', { presetId: 'ptc', scopeParent: null })
+  assert.match(prompt.text({ agent: ptc }), /ds\/A/, 'ptc root receives delegation guidance even when tools.get("subagent") is absent')
+
+  const chat = f.agent('chat-root', { presetId: 'chat', scopeParent: null })
+  assert.equal(prompt.text({ agent: chat }), '', 'chat preset without subagent tool receives no delegation guidance')
+
+  const child = f.agent('child', { origin: 'subagent' })
+  assert.equal(prompt.text({ agent: child }), '', 'subagent children receive no root delegation guidance')
+
+  f.nativeState.defaultModel = undefined
+  assert.equal(prompt.text({ agent: f.existing }), '', 'clearing native defaultModel clears delegation guidance immediately')
 })
 
-test('a blank session switching to a customized preset drops its mounted override', async t => {
+test('forceAgentTeams enables only new startup root sessions and stays idempotent', async t => {
   const f = await fixture()
-  t.after(() => f.ctx.root.fiber.dispose())
-  const key = {}
-  const custom = createScope(f.ctx, key)
-  await custom.ctx.plugin(native, { provider: 'spawn', modelSelection: true, modelDiscovery: true, maxDepth: 1 })
-  f.bindings.get(f.existing).rebind(key)
-  f.ctx.emit('tools/change')
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(f.ctx.tools.get('subagent', f.existing), f.ctx.tools.get('subagent', key))
-  await f.run(f.existing)
-  assert.equal(f.activations.at(-1).maxDepth, 1)
-  f.bindings.get(f.existing).rebind(f.presetKey)
-  f.ctx.emit('tools/change')
-  await new Promise(resolve => setImmediate(resolve))
-  await f.run(f.existing)
-  assert.deepEqual(f.activations.at(-1).agentOptions, { provider: 'ds', model: 'A' })
+  t.after(() => f.rootCtx.fiber.dispose())
+
+  const fresh = f.agent('fresh')
+  await f.ctx.serial('agent/created', { agent: fresh, source: 'startup' })
+  assert.equal(f.teamChanges.length, 1)
+
+  const resumed = f.agent('resumed')
+  await f.ctx.serial('agent/created', { agent: resumed, source: 'resume' })
+  assert.equal(f.teamChanges.length, 1, 'resume never forces teams')
+
+  const child = f.agent('child', { origin: 'subagent' })
+  await f.ctx.serial('agent/created', { agent: child, source: 'startup' })
+  assert.equal(f.teamChanges.length, 1, 'subagent children never force teams')
+
+  const fAlready = await fixture({ teamAlreadyEnabled: true })
+  t.after(() => fAlready.rootCtx.fiber.dispose())
+  const fresh2 = fAlready.agent('fresh2')
+  await fAlready.ctx.serial('agent/created', { agent: fresh2, source: 'startup' })
+  assert.equal(fAlready.teamChanges.length, 0, 'already-enabled teams (e.g. native defaultEnabled) are not toggled twice')
 })
 
 for (const options of [{ teamsAvailable: false }, { teamFailure: new Error('team service offline') }]) {
   test(`team startup failure leaves the root session usable (${options.teamFailure ? 'rejected' : 'missing'})`, async t => {
     const f = await fixture(options)
-    t.after(() => f.ctx.root.fiber.dispose())
+    t.after(() => f.rootCtx.fiber.dispose())
     const fresh = f.agent('fresh')
     await f.ctx.serial('agent/created', { agent: fresh, source: 'startup' })
     await f.run(fresh)
-    assert.deepEqual(f.activations.at(-1).agentOptions, { provider: 'ds', model: 'A' })
+    assert.deepEqual(f.activations.at(-1).agentOptions, { provider: 'ds', model: 'A', reasoningEffort: undefined })
   })
 }
 
 test('model summary routes follow the Web service lifecycle after host startup', async t => {
   const f = await fixture()
-  t.after(() => f.ctx.root.fiber.dispose())
+  t.after(() => f.rootCtx.fiber.dispose())
   const routes = new Set()
-  const web = f.ctx.root.plugin({ apply(ctx) {
+  const web = f.rootCtx.plugin({ apply(ctx) {
     ctx.provide('webServer', { register(route) {
       routes.add(route.path)
       return () => { routes.delete(route.path) }
@@ -247,8 +354,6 @@ function mountUpdate({ connection = { admit: req => req.admission } } = {}) {
 
 test('check stays available with no credentials while apply is gated', async () => {
   const u = mountUpdate()
-  // No bundle is installed: updateStatus returns an "installed:false" report
-  // without touching the network, so this proves check runs credential-free.
   const check = await u.call({ body: { action: 'check' }, admission: { rejection: 401 } })
   assert.equal(check.status, 200)
   assert.equal(check.body.action, 'check')
@@ -313,8 +418,6 @@ test('an Electron owner request with no Origin reaches the simulated updateBundl
   const u = mountUpdate()
   await u.checkInstalled()
   const r = await u.call({
-    // Electron strips Origin and forwards a Host-issued cookie; admit() then
-    // returns the owner browser Peer, so a no-Origin install proceeds.
     headers: {},
     admission: { peer: { principal: { kind: 'owner' } } },
     body: { action: 'apply', version: '0.0.2', spec: PINNED },
