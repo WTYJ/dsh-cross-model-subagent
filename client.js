@@ -560,7 +560,9 @@ window.__ModuleLoader__.load({
 #${ROOT} .cms-versions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #${ROOT} .cms-versions > div { min-inline-size: 0; }
 #${ROOT} .cms-saved { color: ${C.text}; font-weight: 500; }
-#${ROOT} .cms-select { text-overflow: ellipsis; }
+#${ROOT} .cms-select { text-overflow: ellipsis; color-scheme: inherit; }
+#${ROOT} .cms-select optgroup { background-color: ${C.surface}; color: ${C.secondary}; font-weight: 600; font-style: normal; }
+#${ROOT} .cms-select option { background-color: ${C.surface}; color: ${C.text}; }
 #${ROOT} .cms-field-error { font-size: ${type.detail}; color: ${C.error}; }
 #${ROOT} .cms-allowlist-scroll { max-block-size: 240px; overflow-y: auto; display: grid; gap: 6px; padding-inline-end: 2px; }
 #${ROOT} .cms-model-group { display: grid; gap: 2px; }
@@ -629,7 +631,9 @@ window.__ModuleLoader__.load({
 .cms-q-pop .cms-q-thumb { display: block; width: 14px; height: 14px; border-radius: 50%; background: ${C.switchThumb}; transition: transform 120ms ease; }
 .cms-q-pop .cms-q-switch[aria-checked='true'] .cms-q-thumb { transform: translateX(14px); background: ${C.onPrimary}; }
 .cms-q-pop .cms-q-link { border: 0; padding: 2px 4px; border-radius: ${C.radiusSm}; background: transparent; color: ${C.secondary}; font: inherit; font-size: 12px; cursor: pointer; }
-.cms-q-pop .cms-q-select { width: 100%; min-width: 0; box-sizing: border-box; height: 30px; padding: 0 8px; border: 0.5px solid ${C.borderControl}; border-radius: ${C.radiusMd}; background: ${C.controlBg}; color: ${C.text}; font: inherit; font-size: 12px; text-overflow: ellipsis; }
+.cms-q-pop .cms-q-select { width: 100%; min-width: 0; box-sizing: border-box; height: 30px; padding: 0 8px; border: 0.5px solid ${C.borderControl}; border-radius: ${C.radiusMd}; background: ${C.controlBg}; color: ${C.text}; font: inherit; font-size: 12px; text-overflow: ellipsis; color-scheme: inherit; }
+.cms-q-pop .cms-q-select optgroup { background-color: ${C.surface}; color: ${C.secondary}; font-weight: 600; font-style: normal; }
+.cms-q-pop .cms-q-select option { background-color: ${C.surface}; color: ${C.text}; }
 .cms-q-pop .cms-q-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; padding: 0 9px; border: 0.5px solid ${C.border}; border-radius: ${C.radiusSm}; background: transparent; color: ${C.text}; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
 .cms-q-pop .cms-q-btn-primary { background: ${C.primary}; color: ${C.onPrimary}; border-color: transparent; }
 .cms-q-pop .cms-q-tabs { flex: 0 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 2px; border-radius: ${C.radiusMd}; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; }
@@ -715,7 +719,10 @@ window.__ModuleLoader__.load({
         h('div', { className: 'cms-stack' }, children))
     }
     function Option({ children, ...props }) {
-      return h('option', Object.assign({}, props, { style: { color: C.text, background: C.surface } }), children)
+      return h('option', Object.assign({}, props, { style: { color: C.text, backgroundColor: C.surface } }), children)
+    }
+    function OptGroup({ children, ...props }) {
+      return h('optgroup', Object.assign({}, props, { style: { color: C.secondary, backgroundColor: C.surface, fontWeight: 600, fontStyle: 'normal' } }), children)
     }
     const Select = React.forwardRef(function Select({ label, value, disabled, onChange, children, invalid, describedBy }, selectRef) {
       const id = useId()
@@ -759,7 +766,7 @@ window.__ModuleLoader__.load({
           invalid, describedBy, ref: selectRef },
           h(Option, { value: '', disabled: true }, t('choose')),
           hasRoute && !known ? h(Option, { value: selected }, value.provider + '/' + value.model + (stale ? ' · ' + t('stale') : '')) : null,
-          catalog.groups.map(g => h('optgroup', { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
+          catalog.groups.map(g => h(OptGroup, { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
             h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
               m.name + ' · ' + g.id + '/' + m.id)))),
         ),
@@ -1994,7 +2001,7 @@ window.__ModuleLoader__.load({
                 },
                   h(Option, { value: '' }, t('quickDefaultParentOption')),
                   selectedRouteKey && !knownInCatalog ? h(Option, { value: selectedRouteKey }, summary.fullRoute) : null,
-                  catalog.groups.map(g => h('optgroup', { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
+                  catalog.groups.map(g => h(OptGroup, { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
                     h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
                       (m.name || m.id) + ' · ' + g.id + '/' + m.id))))),
                 catalog.loading ? h('span', { style: { fontSize: '11px', color: C.muted } }, t('modelsLoading')) : null),
