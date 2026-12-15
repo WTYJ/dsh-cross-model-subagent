@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readTeamModels, recordedModel, recordedModelFromEvents, registerStatusRoute } from '../status-web.js'
+import { readTeamModels, recordedModel, recordedModelFromEvents, registerStatusRoute, summarizeSessionEvents, readDelegationUsage } from '../status-web.js'
 
 const model = (provider, id) => ({ provider, model: id })
 const request = config => ({ type: 'request/header', data: { header: { config } } })
@@ -118,4 +118,135 @@ test('summary accepts Desktop forwarding with an authenticated owner and optiona
   assert.equal((await send('/model-delegation/status?sessionId=root', { origin: 'https://example.com' }, owner)).status, 403)
   assert.equal((await send('/model-delegation/status?sessionId=root', { host: 'localhost:12345' }, owner)).status, 403)
   assert.equal((await send('/model-delegation/status?sessionId=root', {}, owner, '192.0.2.20')).status, 403)
+})
+
+test('summarizeSessionEvents mirrors DSH tokenUsage deduplication, retries, stream usage, and timing', () => {
+  const events = [
+    { type: 'turn/start', time: 1000, data: {} },
+    { type: 'request/header', time: 1010, data: { header: { config: model('ds', 'r1') } } },
+    { type: 'assistant/attempt', time: 1500, data: { turn: 1, step: 1, stream: [{ type: 'usage', usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 500 } }] } },
+    // Same (turn, step) without retry replaces prior usage sample.
+    { type: 'assistant/message', time: 2000, data: { turn: 1, step: 1, message: { source: { kind: 'model', provider: 'ds', model: 'r1' } }, usage: { inputTokens: 120, outputTokens: 80, cacheReadTokens: 500, cacheWriteTokens: 50 } } },
+    // Retry closes replacement slot so the next sample adds to total.
+    { type: 'llm/retry-started', time: 2100, data: { turn: 1, step: 1 } },
+    { type: 'assistant/attempt', time: 2500, data: { turn: 1, step: 1, stream: [{ type: 'usage', usage: { inputTokens: 30, outputTokens: 10 } }] } },
+    { type: 'turn/end', time: 3000, data: {} },
+  ]
+  const summary = summarizeSessionEvents(events, { now: 5000, isLive: false })
+  assert.deepEqual(summary.lastRoute, model('ds', 'r1'))
+  assert.equal(summary.durationMs, 2000)
+  assert.equal(summary.running, false)
+  assert.deepEqual(summary.totals, {
+    uncachedInputTokens: 150,
+    outputTokens: 90,
+    cacheReadTokens: 500,
+    cacheWriteTokens: 50,
+    totalTokens: 790,
+    effectiveTokens: 290,
+  })
+  assert.equal(summary.byModel.length, 1)
+  assert.equal(summary.byModel[0].totals.totalTokens, 790)
+})
+
+test('readDelegationUsage aggregates nested trees, excludes fork inherited prefixes, and computes offload shares', async () => {
+  const assistant = (turn, step, route, usage, time = 2000) => ({
+    type: 'assistant/message', time,
+    data: { turn, step, message: { source: { kind: 'model', ...route } }, usage },
+  })
+  const rootEvents = [
+    { type: 'turn/start', time: 1000, data: {} },
+    request(model('ds', 'r1')),
+    assistant(1, 1, model('ds', 'r1'), { inputTokens: 200, outputTokens: 100, cacheReadTokens: 700 }),
+    { type: 'subagent/catalog', data: { childId: 'worker-1', mode: 'continuable', name: 'coder', label: 'Implement feature' } },
+    { type: 'subagent/catalog', data: { childId: 'fork-1', mode: 'continuable', name: 'reviewer', label: 'Review diff' } },
+    { type: 'subagent/catalog', data: { childId: 'ext-1', mode: 'external', name: 'acp', label: 'External run' } },
+    { type: 'turn/end', time: 4000, data: {} },
+  ]
+  const worker1Events = [
+    { type: 'turn/start', time: 2000, data: {} },
+    request(model('ds', 'flash')),
+    assistant(1, 1, model('ds', 'flash'), { inputTokens: 500, outputTokens: 200, cacheReadTokens: 300 }),
+    { type: 'subagent/catalog', data: { childId: 'worker-2', mode: 'continuable', name: 'tester', label: 'Run tests' } },
+    { type: 'turn/end', time: 5000, data: {} },
+  ]
+  const worker2Events = [
+    request(model('ds', 'flash')),
+    assistant(1, 1, model('ds', 'flash'), { inputTokens: 100, outputTokens: 100 }),
+  ]
+  // Forked child has inherited parent events at indices 0..1; only index 2 is its own.
+  const fork1FullEvents = [
+    request(model('ds', 'r1')),
+    assistant(1, 1, model('ds', 'r1'), { inputTokens: 9999, outputTokens: 9999 }),
+    assistant(2, 1, model('ds', 'r1'), { inputTokens: 50, outputTokens: 50 }),
+  ]
+
+  const root = { session: session(rootEvents), model: { current: () => model('ds', 'r1') } }
+  const worker1 = { session: session(worker1Events, 'subagent'), model: { current: () => model('ds', 'flash') } }
+  const coldSessions = {
+    'worker-2': { session: { origin: 'subagent' }, inheritedEventCount: 0, events: worker2Events },
+    'fork-1': { session: { origin: 'subagent' }, inheritedEventCount: 2, events: fork1FullEvents },
+  }
+  const services = {
+    subagentModelSelection: { defaultRoute: () => model('ds', 'flash') },
+    sessionQuery: { async readSession(id) { return coldSessions[id] } },
+  }
+  const ctx = {
+    agents: new Map([['root', root], ['worker-1', worker1]]),
+    get: name => services[name],
+  }
+  const result = await readDelegationUsage(ctx, 'root', new AbortController().signal, { now: 6000 })
+  assert.equal(result.sessionId, 'root')
+  assert.deepEqual(result.root.route, model('ds', 'r1'))
+  assert.equal(result.totals.root.totalTokens, 1000)
+  assert.equal(result.totals.root.effectiveTokens, 300)
+  // worker-1 (1000 total, 700 eff) + worker-2 (200 total, 200 eff) + fork-1 own only (100 total, 100 eff) = 1300 total, 1000 eff
+  assert.equal(result.totals.children.totalTokens, 1300)
+  assert.equal(result.totals.children.effectiveTokens, 1000)
+  assert.equal(result.totals.all.totalTokens, 2300)
+  assert.equal(result.totals.all.effectiveTokens, 1300)
+  assert.equal(result.offload.childCount, 4)
+  assert.equal(result.offload.totalShare, 56.5)
+  assert.equal(result.offload.effectiveShare, 76.9)
+  assert.equal(result.children.find(c => c.id === 'worker-2').depth, 2)
+  assert.equal(result.children.find(c => c.id === 'fork-1').totals.totalTokens, 100, 'fork inherited events must not be counted')
+  assert.equal(result.children.find(c => c.id === 'ext-1').mode, 'external')
+  assert.equal(result.byModel[0].model, 'flash')
+  assert.equal(result.byModel[0].totals.totalTokens, 1200)
+  assert.equal(result.byModel[1].model, 'r1')
+  assert.equal(result.byModel[1].totals.totalTokens, 1100)
+})
+
+test('summary trusts DSH 0.3 WebServer-resolved owner peer regardless of host/origin proxy shape', async () => {
+  let registered
+  const server = { getOrigin: () => 'http://127.0.0.1:12345', register(route) { registered = route } }
+  const ctx = {
+    get: () => undefined,
+    inject: (_services, mount) => mount({ webServer: server, effect: activate => activate() }),
+  }
+  registerStatusRoute(ctx, async () => ({
+    parentRoute: null,
+    nativeDefaultModel: model('ds', 'flash'),
+    nativeSettingsAvailable: true,
+    selection: { source: 'global', route: model('ds', 'flash') },
+  }))
+  assert.equal(registered.auth, 'required')
+
+  async function call(method, peer) {
+    const res = new EventEmitter()
+    res.writeHead = status => { res.status = status }
+    res.end = body => { res.body = JSON.parse(body) }
+    await registered.handler({ method, url: '/model-delegation/status', headers: { host: 'localhost:12345' }, socket: {} }, res, peer)
+    return { status: res.status, body: res.body }
+  }
+
+  const okPost = await call('POST', { principal: { kind: 'owner' } })
+  assert.equal(okPost.status, 200)
+  assert.equal(okPost.body.ok, true)
+
+  const okGet = await call('GET', { principal: { kind: 'owner' } })
+  assert.equal(okGet.status, 200)
+
+  const denied = await call('POST', { principal: { kind: 'remote' } })
+  assert.equal(denied.status, 403)
+  assert.equal(denied.body.error, 'owner-required')
 })

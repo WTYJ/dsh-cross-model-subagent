@@ -13,19 +13,23 @@ import {
 test('snapshotSettings reads volatile plugin preferences and ignores legacy fields', () => {
   let force = false
   let mute = true
+  let shortcut = true
   const config = {
     forceAgentTeams: { get: () => force },
     muteTeamNotice: { get: () => mute },
+    showComposerShortcut: { get: () => shortcut },
     routingEnabled: true,
     defaultProvider: 'legacy',
     defaultModel: 'legacy',
     sessionDefaults: [{ sessionId: 's1', mode: 'route', provider: 'p', model: 'm' }],
     sessionRoutesJson: '{"s1":[{"provider":"p","model":"m"}]}',
   }
-  assert.deepEqual(snapshotSettings(config), { forceAgentTeams: false, muteTeamNotice: true })
+  assert.deepEqual(snapshotSettings(config), { forceAgentTeams: false, muteTeamNotice: true, showComposerShortcut: true })
   force = true
   mute = false
-  assert.deepEqual(snapshotSettings(config), { forceAgentTeams: true, muteTeamNotice: false })
+  shortcut = false
+  assert.deepEqual(snapshotSettings(config), { forceAgentTeams: true, muteTeamNotice: false, showComposerShortcut: false })
+  assert.equal(snapshotSettings({}).showComposerShortcut, true, 'shortcut defaults to enabled when omitted')
 })
 
 test('checkedRoute and checkedRoutes validate exact non-duplicate routes', () => {

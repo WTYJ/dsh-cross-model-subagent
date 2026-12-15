@@ -6,7 +6,7 @@ import vm from 'node:vm'
 // Evaluate only the pure data block. No module loader, React, browser, or DOM is simulated.
 const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
 const pure = source.split('// BEGIN PURE HELPERS')[1].split('// END PURE HELPERS')[0]
-const helpers = vm.runInNewContext(`(() => { ${pure}; return { routeKey, routeFromKey, sessionRows, defaultValue, allowlistValue, toggleAllowedRoute, allowlistOps, limitsValue, parseLimit, limitsOps, beginEdit, isDirty, rebaseDraft, draftOverlaps, globalOps, acceptedWrite, observeTeam, teamNotifications, teamMemberLookupIds, teamMemberBatch } })()`)
+const helpers = vm.runInNewContext(`(() => { ${pure}; return { routeKey, routeFromKey, sessionRows, defaultValue, allowlistValue, toggleAllowedRoute, allowlistOps, limitsValue, parseLimit, limitsOps, beginEdit, isDirty, rebaseDraft, draftOverlaps, globalOps, acceptedWrite, shortModelName, quickChipSummary, shouldAutoEnableTeam, popoverPosition, clampNoticePosition, formatTokensCompact, formatDurationCompact, sameRouteIdentity, observeTeam, teamNotifications, teamMemberLookupIds, teamMemberBatch } })()`)
 const plain = value => JSON.parse(JSON.stringify(value))
 
 test('client session rows use id, keep titles/current status, projections, and filter subagents', () => {
@@ -160,4 +160,51 @@ test('editing keeps initial revision and rebasing preserves draft on latest revi
   assert.equal(helpers.rebaseDraft(first, { model: 'draft' }, 8), null)
   for (const result of [false, undefined, null, {}, 1]) assert.equal(helpers.acceptedWrite(result), false)
   assert.equal(helpers.acceptedWrite(true), true)
+})
+
+test('quick-entry helpers format short model names, chip summaries, and clamped popover coordinates', () => {
+  assert.equal(helpers.shortModelName({ provider: 'magpie', model: 'workbuddy/deepseek-v4.1-flash' }), 'deepseek-v4.1-flash')
+  assert.equal(helpers.shortModelName({ provider: 'ds', model: 'deepseek-chat' }), 'deepseek-chat')
+  assert.equal(helpers.shortModelName(null), '')
+
+  assert.deepEqual(plain(helpers.quickChipSummary({ defaultModel: { provider: 'ds', model: 'org/flash' } }, true)), {
+    configured: true, shortModel: 'flash', fullRoute: 'ds/org/flash', teamEnabled: true,
+  })
+  assert.deepEqual(plain(helpers.quickChipSummary({}, false)), {
+    configured: false, shortModel: '', fullRoute: '', teamEnabled: false,
+  })
+
+  const normal = helpers.popoverPosition({ top: 700, right: 900 }, { width: 1200, height: 800 }, 292, 340)
+  assert.equal(normal.width, 292)
+  assert.equal(normal.height, 340)
+  assert.equal(normal.right, 300)
+  assert.equal(normal.bottom, 108)
+  assert.equal(normal.maxHeight, 440)
+
+  const narrow = helpers.popoverPosition({ top: 220, right: 50 }, { width: 280, height: 300 }, 292, 340)
+  assert.equal(narrow.width, 256)
+  assert.equal(narrow.height, narrow.maxHeight)
+  assert.equal(narrow.right, 12)
+  assert.ok(narrow.bottom >= 12)
+  assert.ok(narrow.maxHeight >= 180)
+
+  assert.equal(helpers.formatTokensCompact(0), '0')
+  assert.equal(helpers.formatTokensCompact(842), '842')
+  assert.equal(helpers.formatTokensCompact(12430), '12.4k')
+  assert.equal(helpers.formatTokensCompact(128400), '128k')
+  assert.equal(helpers.formatTokensCompact(1520000), '1.5M')
+  assert.equal(helpers.formatDurationCompact(200), '')
+  assert.equal(helpers.formatDurationCompact(14000), '14s')
+  assert.equal(helpers.formatDurationCompact(135000), '2m 15s')
+  assert.equal(helpers.formatDurationCompact(3840000), '1h 4m')
+  assert.equal(helpers.sameRouteIdentity({ provider: 'ds', model: 'a' }, { provider: 'ds', model: 'a' }), true)
+  assert.equal(helpers.sameRouteIdentity({ provider: 'ds', model: 'a' }, { provider: 'ds', model: 'b' }), false)
+  assert.equal(helpers.shouldAutoEnableTeam('["ds","a"]', false, true), true)
+  assert.equal(helpers.shouldAutoEnableTeam('["ds","a"]', true, true), false)
+  assert.equal(helpers.shouldAutoEnableTeam('', false, true), false)
+  assert.equal(helpers.shouldAutoEnableTeam('["ds","a"]', false, false), false)
+
+  assert.deepEqual(plain(helpers.clampNoticePosition({ left: -20, top: -10 }, { width: 340, height: 180 }, { width: 1200, height: 800 })), { left: 12, top: 12 })
+  assert.deepEqual(plain(helpers.clampNoticePosition({ left: 1100, top: 750 }, { width: 340, height: 180 }, { width: 1200, height: 800 })), { left: 848, top: 608 })
+  assert.deepEqual(plain(helpers.clampNoticePosition({ left: 300.6, top: 220.4 }, { width: 340, height: 180 }, { width: 1200, height: 800 })), { left: 301, top: 220 })
 })

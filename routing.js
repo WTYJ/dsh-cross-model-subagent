@@ -15,6 +15,7 @@ export function snapshotSettings(config) {
   return {
     forceAgentTeams: readField(config?.forceAgentTeams) === true,
     muteTeamNotice: readField(config?.muteTeamNotice) === true,
+    showComposerShortcut: readField(config?.showComposerShortcut) !== false,
   }
 }
 

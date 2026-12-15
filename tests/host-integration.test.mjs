@@ -303,7 +303,7 @@ test('model summary routes follow the Web service lifecycle after host startup',
     } })
   } })
   await web
-  assert.deepEqual([...routes].sort(), ['/model-delegation/status', '/model-delegation/team-models'])
+  assert.deepEqual([...routes].sort(), ['/model-delegation/status', '/model-delegation/team-models', '/model-delegation/usage'])
   await web.dispose()
   assert.equal(routes.size, 0)
 })

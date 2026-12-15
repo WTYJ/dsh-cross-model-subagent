@@ -120,6 +120,68 @@ window.__ModuleLoader__.load({
     function routeLabel(route) {
       return route?.provider && route?.model ? route.provider + ' / ' + route.model : ''
     }
+    function shortModelName(route) {
+      if (!route || typeof route.model !== 'string' || !route.model) return ''
+      const parts = route.model.split('/').filter(Boolean)
+      return parts.length ? parts[parts.length - 1] : route.model
+    }
+    function quickChipSummary(nativeValue, teamEnabled) {
+      const def = defaultValue(nativeValue || {})
+      const configured = def.routingEnabled
+      const route = configured ? { provider: def.defaultProvider, model: def.defaultModel } : null
+      return {
+        configured,
+        shortModel: route ? shortModelName(route) : '',
+        fullRoute: route ? route.provider + '/' + route.model : '',
+        teamEnabled: teamEnabled === true,
+      }
+    }
+    function shouldAutoEnableTeam(nextKey, teamEnabled, canToggleTeam) {
+      return typeof nextKey === 'string' && nextKey.length > 0 && teamEnabled !== true && canToggleTeam === true
+    }
+    function popoverPosition(rect, viewport, width = 288, height = 340) {
+      const margin = 12
+      const vw = Math.max(240, viewport?.width || 1024)
+      const vh = Math.max(240, viewport?.height || 768)
+      const safeWidth = Math.min(width, vw - margin * 2)
+      const desiredRight = vw - (rect?.right ?? vw - margin)
+      const right = Math.max(margin, Math.min(desiredRight, vw - safeWidth - margin))
+      const top = rect?.top ?? vh - 56
+      const bottom = Math.max(margin, vh - top + 8)
+      const maxHeight = Math.max(180, Math.min(440, top - margin * 2))
+      const safeHeight = Math.min(height, maxHeight)
+      return { width: safeWidth, height: safeHeight, right, bottom, maxHeight }
+    }
+    function clampNoticePosition(pos, size, viewport) {
+      const margin = 12
+      const vw = Math.max(240, viewport?.width || 1024)
+      const vh = Math.max(200, viewport?.height || 768)
+      const w = Math.min(size?.width || 340, vw - margin * 2)
+      const h = Math.min(size?.height || 180, vh - margin * 2)
+      const left = Math.max(margin, Math.min(pos.left, vw - w - margin))
+      const top = Math.max(margin, Math.min(pos.top, vh - h - margin))
+      return { left: Math.round(left), top: Math.round(top) }
+    }
+    function formatTokensCompact(value) {
+      const n = typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+      if (n < 1000) return String(Math.round(n))
+      const scale = v => v >= 100 ? String(Math.round(v)) : String(Math.round(v * 10) / 10)
+      if (n < 1000000) return scale(n / 1000) + 'k'
+      return scale(n / 1000000) + 'M'
+    }
+    function formatDurationCompact(ms) {
+      if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 500) return ''
+      const totalSeconds = Math.floor(ms / 1000)
+      const hours = Math.floor(totalSeconds / 3600)
+      const minutes = Math.floor((totalSeconds % 3600) / 60)
+      const seconds = totalSeconds % 60
+      if (hours > 0) return hours + 'h ' + minutes + 'm'
+      if (minutes > 0) return minutes + 'm ' + seconds + 's'
+      return seconds + 's'
+    }
+    function sameRouteIdentity(left, right) {
+      return !!(left && right && left.provider === right.provider && left.model === right.model)
+    }
     function teamMemberLookupIds(ids, known, refreshKey, lastRefresh) {
       return ids.filter(id => !known.has(id) || (refreshKey > 0 && lastRefresh.get(id) !== refreshKey))
     }
@@ -174,7 +236,7 @@ window.__ModuleLoader__.load({
 
     const dict = {
       zh: {
-        panelTitle: '模型分工', panelIcon: '模型分工',
+        panelTitle: '模型分工', panelIcon: '模型分工', backToSession: '返回会话',
         intro: '集中管理 DSH 原生子智能体模型、自主选模白名单、递归与并行限制，以及团队协作设置；改动与 DSH 官方界面双向实时同步。',
         workerSettings: '子智能体模型',
         globalTitle: '默认子智能体模型', globalHint: '与「插件 → 子智能体」共用配置，对所有会话的下一次普通委派即时生效。',
@@ -197,6 +259,31 @@ window.__ModuleLoader__.load({
         teamNoticePreference: '团队协作弹窗', teamNoticePreferenceHint: '关闭后可在这里重新开启。', teamNoticeList: '团队成员模型',
         teamNoticeWaiting: '等待模型确认…', teamNoticeUnavailable: '未能读取模型', teamNoticeActions: '可前往模型分工设置。', teamNoticeNavError: '暂时无法打开模型分工设置。',
         teamNoticeRefresh: '刷新模型', teamNoticeRefreshing: '正在刷新模型…', teamNoticeRefreshFailed: '部分模型信息暂时无法读取，请点击刷新重试。',
+        teamNoticeDragHint: '按住标题栏拖动调整位置，双击恢复默认位置',
+        quickChipPrefix: '子代理：', quickChipTeamPrefix: '团队 · ', quickChipParent: '沿用父模型', quickChipTooltip: '模型分工快捷面板',
+        quickChipTeamOn: '团队协作已开启', quickChipTeamOff: '团队协作未开启',
+        quickOpenAll: '全部设置', quickRefreshCatalog: '刷新模型列表',
+        quickDefaultModel: '默认子智能体模型', quickDefaultParentOption: '沿用父级模型',
+        quickAllowSelection: '允许智能体自主选模', quickAllowNeedModels: '需先在全部设置中勾选可选模型。',
+        quickSessionTeam: '本会话团队协作',
+        quickSavedWithTeam: '已保存，并已开启本会话团队协作',
+        quickLimitsSummary: '最大深度 {depth} · 并行上限 {active}',
+        quickPreferenceTitle: '聊天快捷入口', quickPreferenceHint: '在对话输入框右下角显示紧凑的模型分工状态与快捷菜单。',
+        quickPreferenceToggle: '在聊天输入框显示模型分工快捷入口',
+        quickTabSettings: '快捷设置', quickTabUsage: '本次分工',
+        usageSectionTitle: '分工观测', usageCardTitle: '会话模型与用量',
+        usageCardHint: '聚合该根会话及所有层级子代理的实际模型、耗时与 Token 分流占比（已排除 fork 继承重复计数）。',
+        usageLoading: '正在统计会话分工数据…', usageError: '暂时无法读取该会话的分工统计。',
+        usageEmpty: '该会话尚未产生模型请求或子代理委派记录。',
+        usageNoChildren: '尚未产生子代理委派，当前消耗均来自主代理。',
+        usageMetricTotal: '总 Token', usageMetricEffective: '有效 Token', usageMetricEffectiveHint: '不含缓存读取',
+        usageMetricOffload: '子代理分流', usageMetricChildren: '子代理数',
+        usageOffloadLine: '子代理分流 {share}%', usageEffectiveShare: '有效消耗分流 {share}%',
+        usageByModel: '按模型分布', usageMembers: '成员明细',
+        usageRootRole: '主代理', usageCrossModel: '跨模型', usageExternal: '外部执行',
+        usageRunning: '运行中', usageDone: '已完成', usageReadFailed: '读取失败',
+        usageBreakdownTip: '输入 {in} · 缓存读 {read} · 缓存写 {write} · 输出 {out}',
+        usageTruncated: '子代理树节点过多，仅统计前 50 个会话。',
         teamsTitle: '团队协作',
         forceTitle: '新会话默认', forceHint: '应用于之后新建的根会话。', forceLabel: '新建根会话自动启用团队协作',
         sessionTeamTitle: '已有会话开关', sessionTeamHint: '直连 DSH 官方团队协作接口，与会话模型／推理菜单实时同步。',
@@ -246,7 +333,7 @@ window.__ModuleLoader__.load({
         updateBadResponse: '更新接口返回了无法解析的响应。',
       },
       en: {
-        panelTitle: 'Model delegation', panelIcon: 'Model delegation',
+        panelTitle: 'Model delegation', panelIcon: 'Model delegation', backToSession: 'Back to conversation',
         intro: 'Manage DSH’s native Subagent models, allowlist, limits, and Agent Teams settings in one place; every change stays synced with DSH’s built-in UI.',
         workerSettings: 'Subagent models',
         globalTitle: 'Default Subagent model', globalHint: 'Shared with Plugins → Subagent; applies live to the next ordinary delegation in every session.',
@@ -269,6 +356,31 @@ window.__ModuleLoader__.load({
         teamNoticePreference: 'Team notifications', teamNoticePreferenceHint: 'You can turn them back on here at any time.', teamNoticeList: 'Team member models',
         teamNoticeWaiting: 'Waiting for model…', teamNoticeUnavailable: 'Model unavailable', teamNoticeActions: 'Model delegation settings are available.', teamNoticeNavError: 'Could not open model delegation settings.',
         teamNoticeRefresh: 'Refresh models', teamNoticeRefreshing: 'Refreshing…', teamNoticeRefreshFailed: 'Some model information could not be loaded. Refresh to try again.',
+        teamNoticeDragHint: 'Drag header to move, double-click to reset position',
+        quickChipPrefix: 'Subagent: ', quickChipTeamPrefix: 'Team · ', quickChipParent: 'Same as parent', quickChipTooltip: 'Model delegation quick menu',
+        quickChipTeamOn: 'Agent Teams on', quickChipTeamOff: 'Agent Teams off',
+        quickOpenAll: 'All settings', quickRefreshCatalog: 'Refresh model list',
+        quickDefaultModel: 'Default Subagent model', quickDefaultParentOption: 'Same as parent',
+        quickAllowSelection: 'Allow agent model selection', quickAllowNeedModels: 'Choose allowed models in All settings first.',
+        quickSessionTeam: 'Session Agent Teams',
+        quickSavedWithTeam: 'Saved and enabled Agent Teams for this session',
+        quickLimitsSummary: 'Max depth {depth} · Parallel {active}',
+        quickPreferenceTitle: 'Chat shortcut', quickPreferenceHint: 'Show a compact delegation status chip and quick menu in the chat input bar.',
+        quickPreferenceToggle: 'Show Model delegation shortcut in chat input',
+        quickTabSettings: 'Quick settings', quickTabUsage: 'Delegation',
+        usageSectionTitle: 'Observatory', usageCardTitle: 'Session models & usage',
+        usageCardHint: 'Aggregates actual models, duration, and token offload share across the root session and all subagent levels (excluding inherited fork prefixes).',
+        usageLoading: 'Loading delegation stats…', usageError: 'Could not load delegation stats for this session.',
+        usageEmpty: 'No model requests or subagent delegations recorded in this session yet.',
+        usageNoChildren: 'No subagent delegations yet; all usage so far is from the main agent.',
+        usageMetricTotal: 'Total tokens', usageMetricEffective: 'Effective tokens', usageMetricEffectiveHint: 'Excl. cache read',
+        usageMetricOffload: 'Subagent offload', usageMetricChildren: 'Subagents',
+        usageOffloadLine: 'Subagent offload {share}%', usageEffectiveShare: 'Effective share {share}%',
+        usageByModel: 'By model', usageMembers: 'Members',
+        usageRootRole: 'Main agent', usageCrossModel: 'Cross-model', usageExternal: 'External',
+        usageRunning: 'Running', usageDone: 'Done', usageReadFailed: 'Read failed',
+        usageBreakdownTip: 'Input {in} · Cache read {read} · Cache write {write} · Output {out}',
+        usageTruncated: 'Subagent tree truncated to the first 50 sessions.',
         teamsTitle: 'Agent Teams',
         forceTitle: 'New sessions', forceHint: 'Applies to newly created root sessions.', forceLabel: 'Enable teamwork automatically for new root sessions',
         sessionTeamTitle: 'Existing sessions', sessionTeamHint: 'Calls DSH’s official Agent Teams API directly, staying in sync with the conversation model menu.',
@@ -426,6 +538,25 @@ window.__ModuleLoader__.load({
 #${ROOT} .cms-card-title { display: flex; align-items: center; gap: 6px; }
 #${ROOT} .cms-card-title svg { color: ${C.muted}; }
 #${ROOT} .cms-limits-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 14px; }
+#${ROOT} .cms-kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#${ROOT} .cms-kpi { padding: 8px 10px; border-radius: ${C.radiusMd}; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; display: grid; gap: 2px; min-inline-size: 0; }
+#${ROOT} .cms-kpi-label { font-size: ${type.meta}; color: ${C.muted}; }
+#${ROOT} .cms-kpi-val { font-size: 15px; font-weight: 600; color: ${C.text}; font-variant-numeric: tabular-nums; }
+#${ROOT} .cms-bar { display: flex; height: 6px; border-radius: 999px; overflow: hidden; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; }
+#${ROOT} .cms-bar-root { background: ${C.borderControl}; transition: width 200ms ease; }
+#${ROOT} .cms-bar-child { background: ${C.brand}; transition: width 200ms ease; }
+#${ROOT} .cms-usage-list { display: grid; gap: 4px; }
+#${ROOT} .cms-usage-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: ${C.radiusSm}; background: ${C.surfaceAlt}; font-size: ${type.detail}; }
+#${ROOT} .cms-usage-left { display: flex; align-items: center; gap: 6px; min-inline-size: 0; flex: 1 1 auto; }
+#${ROOT} .cms-usage-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: ${C.text}; font-weight: 500; }
+#${ROOT} .cms-usage-right { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; font-variant-numeric: tabular-nums; color: ${C.secondary}; }
+#${ROOT} .cms-pill { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: ${C.surface}; border: 0.5px solid ${C.border}; color: ${C.secondary}; flex: 0 0 auto; }
+#${ROOT} .cms-pill-brand { color: ${C.brand}; border-color: ${C.brand}; }
+#${ROOT} .cms-dot-live { width: 6px; height: 6px; border-radius: 50%; background: ${C.ok}; flex: 0 0 auto; }
+#${ROOT} .cms-dot-idle { width: 6px; height: 6px; border-radius: 50%; background: ${C.muted}; opacity: 0.55; flex: 0 0 auto; }
+@container cms (inline-size >= 560px) {
+  #${ROOT} .cms-kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
 #${ROOT} .cms-versions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #${ROOT} .cms-versions > div { min-inline-size: 0; }
 #${ROOT} .cms-saved { color: ${C.text}; font-weight: 500; }
@@ -466,6 +597,62 @@ window.__ModuleLoader__.load({
   #${ROOT} .cms-btn { min-block-size: 38px; }
 }
 `
+    const QUICK_CSS = `
+.cms-q-trigger {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 240px;
+  height: 28px; padding: 0 8px; border: 0; border-radius: ${C.radiusSm};
+  background: transparent; color: ${C.secondary}; font: inherit; font-size: 13px;
+  line-height: 20px; font-weight: 400; cursor: pointer;
+}
+.cms-q-trigger[aria-expanded='true'] { background: ${C.hoverBg}; color: ${C.text}; }
+.cms-q-trigger[data-team='true'] { color: ${C.brand}; font-weight: 500; }
+.cms-q-trigger[data-team='true'][aria-expanded='true'] { color: ${C.brand}; }
+.cms-q-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cms-q-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: ${C.ok}; }
+.cms-q-pop {
+  position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow: hidden;
+  padding: 12px; color: ${C.text}; background: ${C.surface};
+  border: 0.5px solid ${C.border}; border-radius: ${C.radiusLg};
+  box-shadow: var(--dsw-elevation-soft); font-size: 13px; line-height: 1.45;
+  pointer-events: auto;
+}
+.cms-q-pop .cms-q-shell { display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 0; }
+.cms-q-pop .cms-q-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; gap: 10px; padding-right: 2px; }
+.cms-q-pop .cms-q-stack { display: grid; gap: 10px; }
+.cms-q-pop .cms-q-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 0.5px solid ${C.borderSoft}; }
+.cms-q-pop .cms-q-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; margin: 0; color: ${C.text}; }
+.cms-q-pop .cms-q-foot { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 0.5px solid ${C.borderSoft}; }
+.cms-q-pop .cms-q-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.cms-q-pop .cms-q-switch { box-sizing: border-box; position: relative; flex: 0 0 auto; width: 32px; height: 18px; padding: 2px; border: 0; border-radius: 999px; background: ${C.border}; cursor: pointer; transition: background-color 120ms ease; }
+.cms-q-pop .cms-q-switch[aria-checked='true'] { background: ${C.brand}; }
+.cms-q-pop .cms-q-switch:disabled { cursor: not-allowed; opacity: 0.45; }
+.cms-q-pop .cms-q-thumb { display: block; width: 14px; height: 14px; border-radius: 50%; background: ${C.switchThumb}; transition: transform 120ms ease; }
+.cms-q-pop .cms-q-switch[aria-checked='true'] .cms-q-thumb { transform: translateX(14px); background: ${C.onPrimary}; }
+.cms-q-pop .cms-q-link { border: 0; padding: 2px 4px; border-radius: ${C.radiusSm}; background: transparent; color: ${C.secondary}; font: inherit; font-size: 12px; cursor: pointer; }
+.cms-q-pop .cms-q-select { width: 100%; min-width: 0; box-sizing: border-box; height: 30px; padding: 0 8px; border: 0.5px solid ${C.borderControl}; border-radius: ${C.radiusMd}; background: ${C.controlBg}; color: ${C.text}; font: inherit; font-size: 12px; text-overflow: ellipsis; }
+.cms-q-pop .cms-q-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; padding: 0 9px; border: 0.5px solid ${C.border}; border-radius: ${C.radiusSm}; background: transparent; color: ${C.text}; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.cms-q-pop .cms-q-btn-primary { background: ${C.primary}; color: ${C.onPrimary}; border-color: transparent; }
+.cms-q-pop .cms-q-tabs { flex: 0 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 2px; border-radius: ${C.radiusMd}; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; }
+.cms-q-pop .cms-q-tab { border: 0; border-radius: ${C.radiusSm}; height: 24px; padding: 0 8px; background: transparent; color: ${C.secondary}; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.cms-q-pop .cms-q-tab[aria-selected='true'] { background: ${C.surface}; color: ${C.text}; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
+.cms-q-pop .cms-q-badge { font-size: 10px; padding: 0 5px; border-radius: 999px; background: ${C.surfaceAlt}; color: ${C.brand}; font-weight: 600; }
+.cms-q-pop .cms-q-bar { display: flex; height: 5px; border-radius: 999px; overflow: hidden; background: ${C.surfaceAlt}; }
+.cms-q-pop .cms-q-bar-root { background: ${C.borderControl}; }
+.cms-q-pop .cms-q-bar-child { background: ${C.brand}; }
+.cms-q-pop .cms-q-uitem { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 6px; border-radius: ${C.radiusSm}; background: ${C.surfaceAlt}; font-size: 11px; }
+.cms-q-pop .cms-q-uname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: ${C.text}; }
+.cms-q-pop .cms-q-umeta { flex: 0 0 auto; color: ${C.muted}; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 5px; }
+.cms-q-pop .cms-q-scroll { display: grid; gap: 4px; }
+.cms-q-pop :is(button, select):focus-visible, .cms-q-trigger:focus-visible { outline: 2px solid ${C.focus}; outline-offset: 2px; }
+@media (hover: hover) {
+  .cms-q-trigger:hover:not(:disabled),
+  .cms-q-pop .cms-q-link:hover:not(:disabled),
+  .cms-q-pop .cms-q-btn:hover:not(:disabled),
+  .cms-q-pop .cms-q-select:hover:not(:disabled) { background: ${C.hoverBg}; color: ${C.text}; }
+  .cms-q-trigger[data-team='true']:hover:not(:disabled) { background: ${C.hoverBg}; color: ${C.brand}; }
+  .cms-q-pop .cms-q-btn-primary:hover:not(:disabled) { background: ${C.primaryHover}; color: ${C.onPrimary}; }
+}
+`
     // One consistent line-icon set: 1.75 stroke, currentColor, round caps/joins, no fills.
     const ICONS = {
       model: ['M12 3l7 4v10l-7 4-7-4V7z', 'M12 12l7-4', 'M12 12v9', 'M12 12L5 8'],
@@ -479,6 +666,8 @@ window.__ModuleLoader__.load({
       info: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 11v5', 'M12 8h.01'],
       refresh: ['M20 11a8 8 0 1 0-.7 4.5', 'M20 5v6h-6'],
       close: ['M4 4l16 16M20 4L4 20'],
+      back: ['M19 12H5', 'M12 19l-7-7 7-7'],
+      grip: ['M9 6h.01', 'M9 12h.01', 'M9 18h.01', 'M15 6h.01', 'M15 12h.01', 'M15 18h.01'],
       download: ['M12 4v10', 'M7 11l5 5 5-5', 'M5 20h14'],
     }
     function Icon({ name, size }) {
@@ -587,6 +776,7 @@ window.__ModuleLoader__.load({
     // -------------------------------------------------------------------------
     const UPDATE_ROUTE = '/model-delegation/update'
     const TEAM_MODELS_ROUTE = '/model-delegation/team-models'
+    const USAGE_ROUTE = '/model-delegation/usage'
     const RELEASES_URL = 'https://github.com/WTYJ/dsh-cross-model-subagent/releases'
     const UPDATE_STATUSES = ['ready', 'up-to-date', 'ahead', 'forward', 'unknown-version', 'empty', 'error']
 
@@ -1249,15 +1439,182 @@ window.__ModuleLoader__.load({
     }
 
     async function fetchModelSummary(route, query, signal) {
+      const controller = new AbortController()
+      const onAbort = () => controller.abort()
+      if (signal) {
+        if (signal.aborted) return null
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+      const timer = setTimeout(() => controller.abort(), 6500)
       try {
         const response = await fetch(route + '?' + query, {
-          method: 'POST', credentials: 'same-origin',
-          signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]),
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: '{}',
+          signal: controller.signal,
         })
-        return response.ok ? await response.json() : null
-      } catch {
-        return null
+        let data = null
+        try { data = await response.json() } catch {}
+        if (response.ok && data) return data
+        const detail = typeof data?.error === 'string' && data.error ? 'HTTP ' + response.status + ': ' + data.error : 'HTTP ' + response.status
+        return { ok: false, status: response.status, error: detail }
+      } catch (err) {
+        if (signal?.aborted) return null
+        return { ok: false, status: 0, error: controller.signal.aborted ? 'timeout' : (err?.message || 'network') }
+      } finally {
+        clearTimeout(timer)
+        if (signal) signal.removeEventListener('abort', onAbort)
       }
+    }
+
+    function useDelegationUsage(sessionId, active, refreshKey) {
+      const [state, setState] = useState({ phase: 'idle', sessionId: '', data: null, error: '' })
+      useEffect(() => {
+        if (!active || !sessionId) return
+        const controller = new AbortController()
+        let timer = null
+        let first = true
+        async function load() {
+          if (first) setState(prev => ({ phase: 'loading', sessionId, data: prev.sessionId === sessionId ? prev.data : null, error: '' }))
+          first = false
+          const data = await fetchModelSummary(USAGE_ROUTE, new URLSearchParams({ sessionId }), controller.signal)
+          if (controller.signal.aborted) return
+          if (data?.ok) {
+            setState({ phase: 'ready', sessionId, data, error: '' })
+            if (data.offload?.runningCount > 0 || data.root?.running) {
+              timer = setTimeout(() => { void load() }, 3500)
+            }
+          } else {
+            setState(prev => ({ phase: 'error', sessionId, data: prev.sessionId === sessionId ? prev.data : null, error: data?.error || '' }))
+          }
+        }
+        void load()
+        return () => { controller.abort(); clearTimeout(timer) }
+      }, [sessionId, active, refreshKey])
+      return state.sessionId === sessionId ? state : { phase: active && sessionId ? 'loading' : 'idle', sessionId, data: null, error: '' }
+    }
+
+    function usageBreakdownTitle(t, totals) {
+      if (!totals) return ''
+      return t('usageBreakdownTip')
+        .replace('{in}', formatTokensCompact(totals.uncachedInputTokens))
+        .replace('{read}', formatTokensCompact(totals.cacheReadTokens))
+        .replace('{write}', formatTokensCompact(totals.cacheWriteTokens))
+        .replace('{out}', formatTokensCompact(totals.outputTokens))
+    }
+
+    function ObservatorySection({ t, rows, sessionsLoading, refreshKey, navigation }) {
+      const requestedSession = useSource(navigation)
+      const [chosen, setChosen] = useState(() => requestedSession?.sessionId ?? '')
+      const [localRefresh, setLocalRefresh] = useState(0)
+      const activeId = chosen || (rows.find(row => row.current) || rows[0] || {}).id || ''
+      const titleId = useId()
+      useEffect(() => {
+        if (!requestedSession) return
+        setChosen(requestedSession.sessionId)
+      }, [requestedSession])
+      const usage = useDelegationUsage(activeId, !!activeId, refreshKey + localRefresh)
+      const data = usage.data
+      const titleCounts = new Map()
+      for (const row of rows) titleCounts.set(row.title, (titleCounts.get(row.title) || 0) + 1)
+
+      const childShare = data?.offload?.totalShare ?? 0
+      const rootShare = data?.totals?.all?.totalTokens > 0 ? Math.max(0, 100 - childShare) : 0
+      const hasData = !!data && (data.totals.all.totalTokens > 0 || data.children.length > 0)
+
+      return h(Card, { title: t('usageCardTitle'), titleId, hint: t('usageCardHint'), icon: 'sliders', headingLevel: 'h3' },
+        sessionsLoading ? h(Note, { icon: 'info' }, t('sessionLoading')) : null,
+        !sessionsLoading && !rows.length ? h(Note, { icon: 'info' }, t('noSession')) : null,
+        rows.length ? h('div', { className: 'cms-stack' },
+          h('div', { style: S.row },
+            h('div', { style: { flex: '1 1 200px', minWidth: 0 } },
+              h(Select, { label: t('target'), value: activeId, disabled: false, onChange: id => setChosen(id) },
+                rows.map(row => {
+                  const shortId = row.id.replace(/^session-/, '').slice(0, 8)
+                  const title = titleCounts.get(row.title) > 1 ? shortId + ' · ' + row.title : row.title
+                  return h(Option, { key: row.id, value: row.id }, row.current ? t('current') + ' · ' + title : title)
+                }))),
+            h('div', { style: { alignSelf: 'end' } },
+              h(Button, { icon: 'refresh', disabled: usage.phase === 'loading', onClick: () => setLocalRefresh(k => k + 1) },
+                t(usage.phase === 'loading' ? 'refreshing' : 'refreshAction')))),
+          usage.phase === 'loading' && !data ? h(Note, { icon: 'info' }, t('usageLoading')) : null,
+          usage.phase === 'error' && !data ? h(Note, { error: true, icon: 'info' }, t('usageError') + (usage.error ? ' (' + usage.error + ')' : '')) : null,
+          data && !hasData ? h(Note, { icon: 'info' }, t('usageEmpty')) : null,
+          hasData ? h('div', { className: 'cms-stack' },
+            h('div', { className: 'cms-kpi-grid' },
+              h('div', { className: 'cms-kpi', title: usageBreakdownTitle(t, data.totals.all) },
+                h('span', { className: 'cms-kpi-label' }, t('usageMetricTotal')),
+                h('span', { className: 'cms-kpi-val' }, formatTokensCompact(data.totals.all.totalTokens))),
+              h('div', { className: 'cms-kpi', title: t('usageMetricEffectiveHint') },
+                h('span', { className: 'cms-kpi-label' }, t('usageMetricEffective')),
+                h('span', { className: 'cms-kpi-val' }, formatTokensCompact(data.totals.all.effectiveTokens))),
+              h('div', { className: 'cms-kpi', title: data.offload.effectiveShare !== null ? t('usageEffectiveShare').replace('{share}', String(data.offload.effectiveShare)) : '' },
+                h('span', { className: 'cms-kpi-label' }, t('usageMetricOffload')),
+                h('span', { className: 'cms-kpi-val' }, data.offload.totalShare !== null ? data.offload.totalShare + '%' : '—')),
+              h('div', { className: 'cms-kpi' },
+                h('span', { className: 'cms-kpi-label' }, t('usageMetricChildren')),
+                h('span', { className: 'cms-kpi-val' }, String(data.offload.childCount)))),
+
+            data.totals.all.totalTokens > 0 ? h('div', { className: 'cms-stack-sm' },
+              h('div', { className: 'cms-bar', 'aria-hidden': true },
+                h('div', { className: 'cms-bar-root', style: { width: rootShare + '%' } }),
+                h('div', { className: 'cms-bar-child', style: { width: childShare + '%' } })),
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: type.meta, color: C.muted } },
+                h('span', null, t('usageRootRole') + ' ' + formatTokensCompact(data.totals.root.totalTokens)),
+                h('span', null, data.offload.effectiveShare !== null
+                  ? t('usageEffectiveShare').replace('{share}', String(data.offload.effectiveShare))
+                  : t('usageNoChildren')))) : null,
+
+            data.byModel.length > 0 ? h('div', { className: 'cms-stack-sm' },
+              h('div', { style: S.providerHeading }, t('usageByModel')),
+              h('div', { className: 'cms-usage-list' },
+                data.byModel.map(item =>
+                  h('div', { key: routeKey(item), className: 'cms-usage-row', title: usageBreakdownTitle(t, item.totals) },
+                    h('div', { className: 'cms-usage-left' },
+                      h('span', { className: 'cms-usage-name' }, item.provider + '/' + item.model)),
+                    h('div', { className: 'cms-usage-right' },
+                      h('span', null, formatTokensCompact(item.totals.totalTokens)),
+                      item.share !== null ? h('span', { className: 'cms-pill' }, item.share + '%') : null))))) : null,
+
+            h('div', { className: 'cms-stack-sm' },
+              h('div', { style: S.providerHeading }, t('usageMembers')),
+              h('div', { className: 'cms-usage-list' },
+                h('div', { className: 'cms-usage-row', title: usageBreakdownTitle(t, data.root.totals) },
+                  h('div', { className: 'cms-usage-left' },
+                    h('span', { className: data.root.running ? 'cms-dot-live' : 'cms-dot-idle' }),
+                    h('span', { className: 'cms-usage-name' }, t('usageRootRole')),
+                    data.root.route ? h('span', { className: 'cms-pill' }, shortModelName(data.root.route)) : null),
+                  h('div', { className: 'cms-usage-right' },
+                    formatDurationCompact(data.root.durationMs) ? h('span', null, formatDurationCompact(data.root.durationMs)) : null,
+                    h('span', null, formatTokensCompact(data.root.totals.totalTokens)))),
+                data.children.map(child => {
+                  const cross = child.route && data.root.route && !sameRouteIdentity(child.route, data.root.route)
+                  const name = child.name || child.label || child.id.replace(/^session-/, '').slice(0, 8)
+                  const modelText = child.mode === 'external'
+                    ? t('usageExternal')
+                    : child.failed
+                      ? t('usageReadFailed')
+                      : child.route ? shortModelName(child.route) : t('teamNoticeWaiting')
+                  return h('div', {
+                    key: child.id,
+                    className: 'cms-usage-row',
+                    style: child.depth > 1 ? { marginInlineStart: Math.min(3, child.depth - 1) * 14 + 'px' } : undefined,
+                    title: (child.route ? child.route.provider + '/' + child.route.model + ' · ' : '') + usageBreakdownTitle(t, child.totals),
+                  },
+                    h('div', { className: 'cms-usage-left' },
+                      h('span', { className: child.running ? 'cms-dot-live' : 'cms-dot-idle' }),
+                      child.depth > 1 ? h('span', { className: 'cms-pill' }, 'L' + child.depth) : null,
+                      h('span', { className: 'cms-usage-name' }, name),
+                      h('span', { className: cross ? 'cms-pill cms-pill-brand' : 'cms-pill' }, modelText),
+                      cross ? h('span', { className: 'cms-pill cms-pill-brand' }, t('usageCrossModel')) : null),
+                    h('div', { className: 'cms-usage-right' },
+                      formatDurationCompact(child.durationMs) ? h('span', null, formatDurationCompact(child.durationMs)) : null,
+                      h('span', null, child.mode === 'external' || child.failed ? '—' : formatTokensCompact(child.totals.totalTokens))))
+                }))),
+            data.truncated ? h(Note, { icon: 'info' }, t('usageTruncated')) : null,
+          ) : null,
+        ) : null,
+      )
     }
 
     function ObserveTeam({ sessionId, useProjection, notifications, noticeScope }) {
@@ -1363,6 +1720,380 @@ window.__ModuleLoader__.load({
         h(LiveNote, { error: true, text: preference.error }))
     }
 
+    function ShortcutPreference({ t, pluginScope }) {
+      const snapshot = useSource(pluginScope)
+      const [saving, setSaving] = useState(false)
+      const [error, setError] = useState('')
+      const lock = useRef(false)
+      const enabled = snapshot.value?.showComposerShortcut !== false
+      const writable = snapshot.status === 'ready' && snapshot.writable
+      const toggle = async next => {
+        if (lock.current) return
+        const current = pluginScope.getSnapshot()
+        if (current.status !== 'ready' || !current.writable) { setError(t('readOnly')); return }
+        if ((current.value?.showComposerShortcut !== false) === next) return
+        lock.current = true; setSaving(true); setError('')
+        try {
+          if (!acceptedWrite(await pluginScope.mutate([{ op: 'set', path: ['showComposerShortcut'], value: next }], current.revision))) {
+            setError(t('refused'))
+          }
+        } catch (failure) {
+          setError(failure?.message || t('error'))
+        } finally {
+          lock.current = false; setSaving(false)
+        }
+      }
+      return h(Card, { title: t('quickPreferenceTitle'), hint: t('quickPreferenceHint'), icon: 'model' },
+        h(Toggle, { label: t('quickPreferenceToggle'), checked: enabled, disabled: !writable || saving,
+          onChange: next => { void toggle(next) } }),
+        h(LiveNote, { error: true, text: error }))
+    }
+
+    function ComposerQuickEntry({ ctx, t, sessionId, useProjection, useSession, openSettings }) {
+      const isChild = useSession(state => state.subagent !== null)
+      const teamEnabled = useProjection('agentTeam', team => team?.enabled === true)
+      const catalogCount = useProjection('subagentCatalog', list => Array.isArray(list) ? list.length : 0)
+      const hasModelRequest = useProjection('modelSelection', sel => sel ? sel.lastUsed !== null : false)
+      const nativeScope = useMemo(() => ctx.configForms.get(NATIVE_MODEL_CONFIG), [ctx])
+      const limitsScope = useMemo(() => ctx.configForms.get(NATIVE_SUBAGENT_CONFIG), [ctx])
+      const pluginScope = useMemo(() => ctx.configForms.get(CONFIG), [ctx])
+      const mirror = useMemo(() => ctx.configForms.describe(), [ctx])
+      const nativeSnap = useSource(nativeScope)
+      const limitsSnap = useSource(limitsScope)
+      const pluginSnap = useSource(pluginScope)
+      const [open, setOpen] = useState(false)
+      const [tab, setTab] = useState('settings')
+      const [usageRefresh, setUsageRefresh] = useState(0)
+      const [pos, setPos] = useState(null)
+      const [catalog, setCatalog] = useState({ groups: [], loading: false, loaded: false })
+      const [saving, setSaving] = useState(false)
+      const [confirmDisable, setConfirmDisable] = useState(false)
+      const [feedback, setFeedback] = useState({ ok: '', error: '' })
+      const triggerRef = useRef(null)
+      const popoverRef = useRef(null)
+      const alive = useRef(true)
+      const feedbackTimer = useRef(null)
+      const titleId = useId()
+      const selectId = useId()
+      const usage = useDelegationUsage(sessionId, open && tab === 'usage', usageRefresh)
+
+      useEffect(() => {
+        alive.current = true
+        void mirror.ensure()
+        return () => { alive.current = false; clearTimeout(feedbackTimer.current) }
+      }, [mirror])
+
+      const showOk = useCallback(text => {
+        clearTimeout(feedbackTimer.current)
+        setFeedback({ ok: text, error: '' })
+        feedbackTimer.current = setTimeout(() => { if (alive.current) setFeedback({ ok: '', error: '' }) }, 2200)
+      }, [])
+
+      const loadCatalog = useCallback(async () => {
+        setCatalog(prev => ({ ...prev, loading: true }))
+        try {
+          const res = await ctx.remote.models.catalog()
+          if (!alive.current) return
+          if (res?.ok) setCatalog({ groups: res.value.groups || [], loading: false, loaded: true })
+          else {
+            setCatalog(prev => ({ ...prev, loading: false }))
+            setFeedback({ ok: '', error: res?.error?.message || t('error') })
+          }
+        } catch (err) {
+          if (!alive.current) return
+          setCatalog(prev => ({ ...prev, loading: false }))
+          setFeedback({ ok: '', error: err?.message || t('error') })
+        }
+      }, [ctx, t])
+
+      const closePopover = useCallback((restoreFocus = false) => {
+        setOpen(false)
+        setConfirmDisable(false)
+        if (restoreFocus && triggerRef.current?.isConnected) triggerRef.current.focus({ preventScroll: true })
+      }, [])
+
+      const measure = useCallback(() => {
+        const rect = triggerRef.current?.getBoundingClientRect?.()
+        if (!rect) return
+        setPos(popoverPosition(rect, { width: window.innerWidth, height: window.innerHeight }, 320, 340))
+      }, [])
+
+      useEffect(() => {
+        if (!open) return
+        measure()
+        const element = popoverRef.current
+        try { if (typeof element?.showPopover === 'function') element.showPopover() } catch {}
+        if (!catalog.loaded && !catalog.loading) void loadCatalog()
+        const onPointerDown = event => {
+          const target = event.target
+          if (element?.contains(target) || triggerRef.current?.contains(target)) return
+          closePopover(false)
+        }
+        const onKeyDown = event => {
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopover(true) }
+        }
+        const onResize = () => measure()
+        document.addEventListener('pointerdown', onPointerDown, true)
+        document.addEventListener('keydown', onKeyDown, true)
+        window.addEventListener('resize', onResize)
+        return () => {
+          document.removeEventListener('pointerdown', onPointerDown, true)
+          document.removeEventListener('keydown', onKeyDown, true)
+          window.removeEventListener('resize', onResize)
+          try { if (element?.matches?.(':popover-open') && typeof element.hidePopover === 'function') element.hidePopover() } catch {}
+        }
+      }, [open, measure, closePopover, catalog.loaded, catalog.loading, loadCatalog])
+
+      if (isChild) return null
+      if (pluginSnap.status === 'ready' && pluginSnap.value?.showComposerShortcut === false) return null
+
+      const summary = quickChipSummary(nativeSnap.value, teamEnabled)
+      const allow = allowlistValue(nativeSnap.value || {})
+      const limits = limitsValue(limitsSnap.value || {})
+      const nativeWritable = nativeSnap.status === 'ready' && nativeSnap.writable
+      const agentTeamsRemote = ctx.get('remote.agentTeams')
+      const canToggleTeam = typeof agentTeamsRemote?.setEnabled === 'function'
+
+      const mutateNative = async ops => {
+        const current = nativeScope.getSnapshot()
+        if (saving || current.status !== 'ready' || !current.writable) return
+        setSaving(true); setFeedback({ ok: '', error: '' })
+        try {
+          if (acceptedWrite(await nativeScope.mutate(ops, current.revision))) showOk(t('saved'))
+          else setFeedback({ ok: '', error: t('refused') })
+        } catch (err) {
+          setFeedback({ ok: '', error: err?.message || t('error') })
+        } finally {
+          if (alive.current) setSaving(false)
+        }
+      }
+
+      const selectDefaultModel = async key => {
+        if (!key) {
+          if (summary.configured) await mutateNative([{ op: 'unset', path: ['defaultModel'] }])
+          return
+        }
+        const next = routeFromKey(key)
+        if (!next.provider || !next.model) return
+        const current = nativeScope.getSnapshot()
+        if (saving || current.status !== 'ready' || !current.writable) return
+        const autoTeam = shouldAutoEnableTeam(key, teamEnabled, canToggleTeam)
+        setSaving(true); setFeedback({ ok: '', error: '' })
+        try {
+          if (!acceptedWrite(await nativeScope.mutate([{ op: 'set', path: ['defaultModel'], value: next }], current.revision))) {
+            if (alive.current) setFeedback({ ok: '', error: t('refused') })
+            return
+          }
+          if (autoTeam) {
+            const res = await agentTeamsRemote.setEnabled(sessionId, true)
+            if (!alive.current) return
+            if (res?.ok) showOk(t('quickSavedWithTeam'))
+            else setFeedback({ ok: t('saved'), error: res?.error?.message || t('error') })
+          } else if (alive.current) {
+            showOk(t('saved'))
+          }
+        } catch (err) {
+          if (alive.current) setFeedback({ ok: '', error: err?.message || t('error') })
+        } finally {
+          if (alive.current) setSaving(false)
+        }
+      }
+
+      const toggleAllowSelection = () => {
+        if (!allow.enabled && allow.allowedModels.length === 0) return
+        void mutateNative([{ op: 'set', path: ['enabled'], value: !allow.enabled }])
+      }
+
+      const applyTeamToggle = async nextEnabled => {
+        if (!canToggleTeam || saving) return
+        setSaving(true); setConfirmDisable(false); setFeedback({ ok: '', error: '' })
+        try {
+          const res = await agentTeamsRemote.setEnabled(sessionId, nextEnabled)
+          if (!alive.current) return
+          if (res?.ok) showOk(t('sessionTeamUpdated'))
+          else setFeedback({ ok: '', error: res?.error?.message || t('error') })
+        } catch (err) {
+          if (alive.current) setFeedback({ ok: '', error: err?.message || t('error') })
+        } finally {
+          if (alive.current) setSaving(false)
+        }
+      }
+
+      const requestTeamToggle = () => {
+        if (saving || !canToggleTeam) return
+        if (teamEnabled && hasModelRequest) { setConfirmDisable(true); return }
+        void applyTeamToggle(!teamEnabled)
+      }
+
+      const selectedRouteKey = summary.configured ? routeKey({ provider: nativeSnap.value.defaultModel.provider, model: nativeSnap.value.defaultModel.model }) : ''
+      const knownInCatalog = !selectedRouteKey || catalog.groups.some(g => (g.models || []).some(m => routeKey({ provider: g.id, model: m.id }) === selectedRouteKey))
+      const chipText = t(summary.teamEnabled ? 'quickChipTeamPrefix' : 'quickChipPrefix') + (summary.configured ? summary.shortModel : t('quickChipParent'))
+      const tooltipParts = [
+        t('quickChipTooltip'),
+        summary.configured ? summary.fullRoute : t('parent'),
+        t(summary.teamEnabled ? 'quickChipTeamOn' : 'quickChipTeamOff'),
+      ]
+
+      return h(React.Fragment, null,
+        h('style', null, QUICK_CSS),
+        h('button', {
+          ref: triggerRef,
+          type: 'button',
+          className: 'cms-q-trigger',
+          'data-team': summary.teamEnabled ? 'true' : 'false',
+          title: tooltipParts.join(' · '),
+          'aria-label': tooltipParts.join(' · '),
+          'aria-haspopup': 'dialog',
+          'aria-expanded': open ? 'true' : 'false',
+          onClick: () => {
+            if (open) closePopover(false)
+            else { measure(); setFeedback({ ok: '', error: '' }); setOpen(true) }
+          },
+        },
+          h(Icon, { name: 'model', size: 14 }),
+          summary.teamEnabled ? h('span', { className: 'cms-q-dot', 'aria-hidden': true }) : null,
+          h('span', { className: 'cms-q-label' }, chipText)),
+        open ? h('section', {
+          ref: popoverRef,
+          popover: 'manual',
+          role: 'dialog',
+          'aria-labelledby': titleId,
+          className: 'cms-q-pop',
+          style: pos ? { width: pos.width + 'px', height: pos.height + 'px', right: pos.right + 'px', bottom: pos.bottom + 'px' } : { visibility: 'hidden' },
+        },
+          h('div', { className: 'cms-q-shell' },
+            h('div', { className: 'cms-q-head' },
+              h('h2', { id: titleId, className: 'cms-q-title' },
+                h(Icon, { name: 'model', size: 14 }),
+                h('span', null, t('panelTitle'))),
+              h('button', { type: 'button', className: 'cms-q-link',
+                disabled: tab === 'settings' ? catalog.loading : usage.phase === 'loading',
+                title: t(tab === 'settings' ? 'quickRefreshCatalog' : 'refreshAction'),
+                'aria-label': t(tab === 'settings' ? 'quickRefreshCatalog' : 'refreshAction'),
+                onClick: () => { if (tab === 'settings') void loadCatalog(); else setUsageRefresh(k => k + 1) } },
+                h(Icon, { name: 'refresh', size: 13 }))),
+
+            h('div', { className: 'cms-q-tabs', role: 'tablist' },
+              h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'settings' ? 'true' : 'false',
+                className: 'cms-q-tab', onClick: () => setTab('settings') }, t('quickTabSettings')),
+              h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'usage' ? 'true' : 'false',
+                className: 'cms-q-tab', onClick: () => setTab('usage') },
+                h('span', null, t('quickTabUsage')),
+                catalogCount > 0 ? h('span', { className: 'cms-q-badge' }, String(catalogCount)) : null)),
+
+            h('div', { className: 'cms-q-body' },
+              tab === 'settings' ? h(React.Fragment, null,
+              h('div', { style: { display: 'grid', gap: '5px' } },
+                h('label', { htmlFor: selectId, style: { fontSize: '12px', fontWeight: 500, color: C.text } }, t('quickDefaultModel')),
+                h('select', {
+                  id: selectId,
+                  className: 'cms-q-select',
+                  value: selectedRouteKey,
+                  disabled: !nativeWritable || saving,
+                  onChange: e => selectDefaultModel(e.target.value),
+                },
+                  h(Option, { value: '' }, t('quickDefaultParentOption')),
+                  selectedRouteKey && !knownInCatalog ? h(Option, { value: selectedRouteKey }, summary.fullRoute) : null,
+                  catalog.groups.map(g => h('optgroup', { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
+                    h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
+                      (m.name || m.id) + ' · ' + g.id + '/' + m.id))))),
+                catalog.loading ? h('span', { style: { fontSize: '11px', color: C.muted } }, t('modelsLoading')) : null),
+
+              h('div', { style: { display: 'grid', gap: '3px' } },
+                h('div', { className: 'cms-q-row' },
+                  h('span', { style: { fontSize: '12px', color: C.text } }, t('quickAllowSelection')),
+                  h('button', {
+                    type: 'button', role: 'switch',
+                    'aria-checked': allow.enabled ? 'true' : 'false',
+                    'aria-label': t('quickAllowSelection'),
+                    className: 'cms-q-switch',
+                    disabled: !nativeWritable || saving || (!allow.enabled && allow.allowedModels.length === 0),
+                    onClick: toggleAllowSelection,
+                  }, h('span', { className: 'cms-q-thumb' }))),
+                !allow.enabled && allow.allowedModels.length === 0
+                  ? h('span', { style: { fontSize: '11px', color: C.muted } }, t('quickAllowNeedModels')) : null),
+
+              canToggleTeam ? h('div', { style: { display: 'grid', gap: '6px' } },
+                h('div', { className: 'cms-q-row' },
+                  h('span', { style: { fontSize: '12px', color: C.text } }, t('quickSessionTeam')),
+                  h('button', {
+                    type: 'button', role: 'switch',
+                    'aria-checked': teamEnabled ? 'true' : 'false',
+                    'aria-label': t('quickSessionTeam'),
+                    className: 'cms-q-switch',
+                    disabled: saving,
+                    onClick: requestTeamToggle,
+                  }, h('span', { className: 'cms-q-thumb' }))),
+                confirmDisable ? h('div', { style: { border: '0.5px solid ' + C.border, borderRadius: C.radiusMd, padding: '8px', background: C.surfaceAlt, display: 'grid', gap: '6px' } },
+                  h('p', { style: { margin: 0, fontSize: '11px', color: C.text } }, t('sessionTeamConfirmDisable')),
+                  h('div', { style: { display: 'flex', gap: '6px' } },
+                    h('button', { type: 'button', className: 'cms-q-btn cms-q-btn-primary', disabled: saving,
+                      onClick: () => { void applyTeamToggle(false) } }, t('sessionTeamConfirmAction')),
+                    h('button', { type: 'button', className: 'cms-q-btn', disabled: saving,
+                      onClick: () => setConfirmDisable(false) }, t('updateCancelConfirm')))) : null) : null,
+
+              feedback.error ? h('div', { role: 'status', style: { fontSize: '11px', color: C.error } }, feedback.error) : null,
+              feedback.ok ? h('div', { role: 'status', style: { fontSize: '11px', color: C.ok } }, feedback.ok) : null,
+            ) : h('div', { className: 'cms-q-stack' },
+              usage.phase === 'loading' && !usage.data ? h('span', { style: { fontSize: '12px', color: C.muted } }, t('usageLoading')) : null,
+              usage.phase === 'error' && !usage.data ? h('span', { style: { fontSize: '12px', color: C.error } }, t('usageError') + (usage.error ? ' (' + usage.error + ')' : '')) : null,
+              usage.data && usage.data.totals.all.totalTokens === 0 && usage.data.children.length === 0
+                ? h('span', { style: { fontSize: '12px', color: C.muted } }, t('usageEmpty')) : null,
+              usage.data && (usage.data.totals.all.totalTokens > 0 || usage.data.children.length > 0) ? h(React.Fragment, null,
+                h('div', { style: { display: 'grid', gap: '4px' } },
+                  h('div', { className: 'cms-q-row', style: { fontSize: '12px' } },
+                    h('strong', { style: { fontWeight: 600, color: C.text } },
+                      usage.data.offload.totalShare !== null
+                        ? t('usageOffloadLine').replace('{share}', String(usage.data.offload.totalShare))
+                        : t('usageNoChildren')),
+                    h('span', { style: { fontSize: '11px', color: C.muted, fontVariantNumeric: 'tabular-nums' } },
+                      formatTokensCompact(usage.data.totals.all.totalTokens))),
+                  usage.data.totals.all.totalTokens > 0 ? h('div', { className: 'cms-q-bar', 'aria-hidden': true },
+                    h('div', { className: 'cms-q-bar-root', style: { width: Math.max(0, 100 - (usage.data.offload.totalShare ?? 0)) + '%' } }),
+                    h('div', { className: 'cms-q-bar-child', style: { width: (usage.data.offload.totalShare ?? 0) + '%' } })) : null,
+                  usage.data.offload.effectiveShare !== null
+                    ? h('span', { style: { fontSize: '11px', color: C.muted } },
+                      t('usageEffectiveShare').replace('{share}', String(usage.data.offload.effectiveShare))) : null),
+
+                usage.data.byModel.length > 0 ? h('div', { style: { display: 'grid', gap: '4px' } },
+                  h('span', { style: { fontSize: '11px', color: C.muted, fontWeight: 500 } }, t('usageByModel')),
+                  usage.data.byModel.map(item =>
+                    h('div', { key: routeKey(item), className: 'cms-q-uitem', title: item.provider + '/' + item.model + ' · ' + usageBreakdownTitle(t, item.totals) },
+                      h('span', { className: 'cms-q-uname' }, shortModelName(item)),
+                      h('span', { className: 'cms-q-umeta' },
+                        h('span', null, formatTokensCompact(item.totals.totalTokens)),
+                        item.share !== null ? h('span', null, item.share + '%') : null)))) : null,
+
+                h('div', { style: { display: 'grid', gap: '4px' } },
+                  h('span', { style: { fontSize: '11px', color: C.muted, fontWeight: 500 } }, t('usageMembers')),
+                  h('div', { className: 'cms-q-scroll' },
+                    h('div', { className: 'cms-q-uitem', title: usageBreakdownTitle(t, usage.data.root.totals) },
+                      h('span', { className: 'cms-q-uname' }, t('usageRootRole') + (usage.data.root.route ? ' · ' + shortModelName(usage.data.root.route) : '')),
+                      h('span', { className: 'cms-q-umeta' }, formatTokensCompact(usage.data.root.totals.totalTokens))),
+                    usage.data.children.map(child => {
+                      const label = child.name || child.label || child.id.replace(/^session-/, '').slice(0, 8)
+                      const modelName = child.mode === 'external' ? t('usageExternal')
+                        : child.failed ? t('usageReadFailed')
+                        : child.route ? shortModelName(child.route) : t('teamNoticeWaiting')
+                      return h('div', { key: child.id, className: 'cms-q-uitem', title: (child.route ? child.route.provider + '/' + child.route.model + ' · ' : '') + usageBreakdownTitle(t, child.totals) },
+                        h('span', { className: 'cms-q-uname' },
+                          (child.depth > 1 ? 'L' + child.depth + ' ' : '') + label + ' · ' + modelName),
+                        h('span', { className: 'cms-q-umeta' },
+                          child.running ? h('span', { className: 'cms-q-dot' }) : null,
+                          formatDurationCompact(child.durationMs) ? h('span', null, formatDurationCompact(child.durationMs)) : null,
+                          h('span', null, child.mode === 'external' || child.failed ? '—' : formatTokensCompact(child.totals.totalTokens))))
+                    }))),
+              ) : null)),
+
+            h('div', { className: 'cms-q-foot' },
+              h('span', { style: { fontSize: '11px', color: C.muted } },
+                t('quickLimitsSummary').replace('{depth}', limits.maxDepth).replace('{active}', limits.maxActiveSubagents)),
+              openSettings ? h('button', { type: 'button', className: 'cms-q-link',
+                onClick: () => { closePopover(false); openSettings(sessionId) } }, t('quickOpenAll') + ' →') : null),
+          )) : null,
+      )
+    }
+
     function TeamNotice({ t, notice, close, openSettings, noticeScope }) {
       const { sessionId, members } = notice
       const [refreshKey, setRefreshKey] = useState(0)
@@ -1376,14 +2107,92 @@ window.__ModuleLoader__.load({
       const focusBefore = useRef(null)
       const [navigationFailed, setNavigationFailed] = useState(false)
       const preference = useTeamNoticePreference(noticeScope, t)
+      const storageKey = CONFIG + ':team-notice-pos'
+      const [dragPos, setDragPos] = useState(() => {
+        try {
+          const raw = window.localStorage?.getItem(storageKey)
+          if (!raw) return null
+          const parsed = JSON.parse(raw)
+          if (typeof parsed?.left === 'number' && typeof parsed?.top === 'number') {
+            return clampNoticePosition(parsed, { width: 340, height: 200 }, { width: window.innerWidth, height: window.innerHeight })
+          }
+        } catch {}
+        return null
+      })
+      const [dragging, setDragging] = useState(false)
+      const dragRef = useRef(null)
+      const dragCleanupRef = useRef(null)
       useEffect(() => {
         const element = card.current
         focusBefore.current = document.activeElement
         try { if (typeof element?.showPopover === 'function') element.showPopover() } catch {}
         return () => {
+          dragCleanupRef.current?.()
           try { if (element?.matches?.(':popover-open') && typeof element.hidePopover === 'function') element.hidePopover() } catch {}
         }
       }, [])
+      useEffect(() => {
+        if (!dragPos) return
+        const onResize = () => {
+          const rect = card.current?.getBoundingClientRect?.()
+          setDragPos(prev => prev ? clampNoticePosition(prev, rect || { width: 340, height: 200 }, { width: window.innerWidth, height: window.innerHeight }) : null)
+        }
+        window.addEventListener('resize', onResize)
+        return () => window.removeEventListener('resize', onResize)
+      }, [!!dragPos])
+      const saveDragPos = next => {
+        try {
+          if (next) window.localStorage?.setItem(storageKey, JSON.stringify(next))
+          else window.localStorage?.removeItem(storageKey)
+        } catch {}
+      }
+      const startDrag = event => {
+        if (event.button !== 0 || event.target?.closest?.('button')) return
+        const rect = card.current?.getBoundingClientRect?.()
+        if (!rect) return
+        event.preventDefault()
+        dragCleanupRef.current?.()
+        const origin = { x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+        dragRef.current = { origin, last: { left: Math.round(rect.left), top: Math.round(rect.top) }, moved: false }
+        setDragging(true)
+        const onMove = moveEvent => {
+          const state = dragRef.current
+          if (!state) return
+          const dx = moveEvent.clientX - state.origin.x
+          const dy = moveEvent.clientY - state.origin.y
+          if (!state.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return
+          state.moved = true
+          const clamped = clampNoticePosition(
+            { left: state.origin.left + dx, top: state.origin.top + dy },
+            { width: state.origin.width, height: state.origin.height },
+            { width: window.innerWidth, height: window.innerHeight },
+          )
+          state.last = clamped
+          setDragPos(clamped)
+        }
+        const cleanup = () => {
+          window.removeEventListener('pointermove', onMove)
+          window.removeEventListener('pointerup', onEnd)
+          window.removeEventListener('pointercancel', onEnd)
+          dragCleanupRef.current = null
+        }
+        const onEnd = () => {
+          cleanup()
+          const state = dragRef.current
+          dragRef.current = null
+          setDragging(false)
+          if (state?.moved) saveDragPos(state.last)
+        }
+        dragCleanupRef.current = cleanup
+        window.addEventListener('pointermove', onMove)
+        window.addEventListener('pointerup', onEnd)
+        window.addEventListener('pointercancel', onEnd)
+      }
+      const resetDragPos = event => {
+        if (event.target?.closest?.('button')) return
+        setDragPos(null)
+        saveDragPos(null)
+      }
       const dismiss = () => {
         if (card.current?.contains(document.activeElement) && focusBefore.current?.isConnected) {
           focusBefore.current.focus({ preventScroll: true })
@@ -1391,19 +2200,31 @@ window.__ModuleLoader__.load({
         close(sessionId)
       }
       const mute = async () => { if (await preference.setMuted(true)) dismiss() }
-      const position = { position: 'fixed', inset: 'auto', top: 'max(52px, env(safe-area-inset-top))', right: '16px',
+      const position = { position: 'fixed', inset: 'auto',
+        ...(dragPos
+          ? { left: dragPos.left + 'px', top: dragPos.top + 'px', right: 'auto' }
+          : { top: 'max(52px, env(safe-area-inset-top))', right: '16px' }),
         margin: 0, inlineSize: 'min(340px, calc(100% - 32px))', maxBlockSize: 'calc(100% - 68px)', overflow: 'auto',
         boxSizing: 'border-box', padding: '12px 14px', pointerEvents: 'auto', overflowWrap: 'anywhere',
         color: C.text, background: C.surface, border: '0.5px solid ' + C.border, borderRadius: C.radiusLg,
-        boxShadow: 'var(--dsw-elevation-soft)', fontSize: type.detail, lineHeight: 1.45, scrollbarGutter: 'stable' }
+        boxShadow: 'var(--dsw-elevation-soft)', fontSize: type.detail, lineHeight: 1.45, scrollbarGutter: 'stable',
+        userSelect: dragging ? 'none' : undefined }
       const row = (label, model, key) => h('div', { key, style: { display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 3fr)', gap: '8px' } },
         h('dt', { style: { fontWeight: 500, minWidth: 0, color: C.text } }, label),
         h('dd', { style: { margin: 0, minWidth: 0, color: C.muted } }, model))
       const headerButton = { ...S.button, height: '26px', minInlineSize: '26px', padding: '0 6px' }
       return h('section', { ref: card, popover: 'manual', style: position, 'aria-labelledby': id,
         onKeyDown: event => { if (event.key === 'Escape' && !preference.saving) { event.preventDefault(); event.stopPropagation(); dismiss() } } },
-        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' } },
-          h('h2', { id, style: S.teamNoticeTitle }, t('teamNoticeTitle')),
+        h('div', {
+          title: t('teamNoticeDragHint'),
+          onPointerDown: startDrag,
+          onDoubleClick: resetDragPos,
+          style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
+            cursor: dragging ? 'grabbing' : 'grab', userSelect: 'none', touchAction: 'none' },
+        },
+          h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', minWidth: 0 } },
+            h('span', { style: { color: C.muted, display: 'inline-flex', opacity: 0.7 } }, h(Icon, { name: 'grip', size: 13 })),
+            h('h2', { id, style: S.teamNoticeTitle }, t('teamNoticeTitle'))),
           h('div', { style: { display: 'flex', flex: '0 0 auto', gap: '4px' } },
             h('button', { type: 'button', 'aria-label': t('teamNoticeRefresh'), 'aria-disabled': refreshing,
               title: t(refreshing ? 'teamNoticeRefreshing' : 'teamNoticeRefresh'),
@@ -1462,7 +2283,7 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-    function Panel({ ctx, t, useSessions, navigation, noticeScope }) {
+    function Panel({ ctx, t, useSessions, navigation, noticeScope, onBack }) {
       const nativeScope = useMemo(() => ctx.configForms.get(NATIVE_MODEL_CONFIG), [ctx])
       const limitsScope = useMemo(() => ctx.configForms.get(NATIVE_SUBAGENT_CONFIG), [ctx])
       const pluginScope = useMemo(() => ctx.configForms.get(CONFIG), [ctx])
@@ -1570,16 +2391,21 @@ window.__ModuleLoader__.load({
       return h('div', { id: ROOT, className: ROOT, style: S.wrap, 'aria-busy': refreshing },
         h('style', null, PANEL_CSS),
         h('div', { style: S.inner, className: 'cms-inner' },
-          h('header', { style: S.header },
-            h('div', { style: S.headerText },
-              h('h1', { style: S.title }, t('panelTitle')),
-              h('p', { style: S.sub }, t('intro'))),
-            h('button', { type: 'button', title: t('refresh'), 'aria-label': t('refresh'),
-              className: 'cms-btn',
-              disabled: refreshing || busyCount > 0, onClick: () => { void refresh(true) },
-              style: Object.assign({}, S.button, refreshing || busyCount > 0 ? S.disabled : {}) },
-              h(Icon, { name: 'refresh', size: 13 }),
-              h('span', null, t(refreshing ? 'refreshing' : 'refreshAction')))),
+          h('div', { style: { display: 'grid', gap: '10px' } },
+            onBack ? h('div', { style: { display: 'flex', alignItems: 'center' } },
+              h('button', { type: 'button', className: 'cms-btn', onClick: onBack, style: S.button },
+                h(Icon, { name: 'back', size: 13 }),
+                h('span', null, t('backToSession')))) : null,
+            h('header', { style: S.header },
+              h('div', { style: S.headerText },
+                h('h1', { style: S.title }, t('panelTitle')),
+                h('p', { style: S.sub }, t('intro'))),
+              h('button', { type: 'button', title: t('refresh'), 'aria-label': t('refresh'),
+                className: 'cms-btn',
+                disabled: refreshing || busyCount > 0, onClick: () => { void refresh(true) },
+                style: Object.assign({}, S.button, refreshing || busyCount > 0 ? S.disabled : {}) },
+                h(Icon, { name: 'refresh', size: 13 }),
+                h('span', null, t(refreshing ? 'refreshing' : 'refreshAction'))))),
           h('div', { className: 'cms-stack-sm cms-feedback' },
             h(LiveNote, { ok: true, icon: 'check', text: refreshMessage }),
             h(LiveNote, { error: true, icon: 'info', text: refreshError || (availability.mirrorSnapshot === mirrorSnap ? '' : mirrorSnap.error) }),
@@ -1599,7 +2425,12 @@ window.__ModuleLoader__.load({
               pluginMissing ? h(Note, { icon: 'info' }, t('unavailable')) : null,
               h(ForceSection, { scope: pluginScope, snap: pluginSnap, t, blocked: pluginBlocked, setBusy: busy }),
               h(SessionTeamSection, { ctx, t, rows, sessionsLoading: !sessions || sessions.phase === 'pending', refreshKey, navigation }),
-              h(TeamNoticePreference, { t, noticeScope }))),
+              h(TeamNoticePreference, { t, noticeScope }),
+              h(ShortcutPreference, { t, pluginScope }))),
+          h('section', null,
+            h('h2', { style: S.groupTitle }, t('usageSectionTitle')),
+            h('div', { style: S.card },
+              h(ObservatorySection, { t, rows, sessionsLoading: !sessions || sessions.phase === 'pending', refreshKey, navigation }))),
           h('section', null,
             h('div', { style: S.card }, h(UpdateSection, { t }))),
           h(Details, { summary: t('details') }, t('scopeHint')),
@@ -1638,12 +2469,19 @@ window.__ModuleLoader__.load({
           if (sessionId) setTarget({ sessionId })
           return true
         }
-        function PanelBound(props) { return h(Panel, { ctx, t, useSessions: props.useSessions, navigation, noticeScope }) }
+        function closeSettings() {
+          try { layout.selectPanel(null) } catch {}
+        }
+        function PanelBound(props) { return h(Panel, { ctx, t, useSessions: props.useSessions, navigation, noticeScope, onBack: layout ? closeSettings : null }) }
         function ConversationModelsBound(props) { return h(ConversationModels, { sessionId: props.sessionId, useProjection: props.useProjection, useSession: props.useSession, notifications, noticeScope }) }
+        function ComposerQuickBound(props) { return h(ComposerQuickEntry, { ctx, t, sessionId: props.sessionId, useProjection: props.useProjection, useSession: props.useSession, openSettings: layout ? openSettings : null }) }
         function TeamNoticeBound() { return h(TeamNoticeOverlay, { t, notifications, openSettings: layout ? openSettings : null, noticeScope }) }
         ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: 'cross-model-subagent-team-notice', locale: NS,
         }, TeamNoticeBound)), 'cross-model-subagent: team notice')
+        ctx.effect(() => ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right', id: 'cross-model-subagent-quick', order: 5, locale: NS,
+        }, ComposerQuickBound)), 'cross-model-subagent: composer quick entry')
         ctx.effect(() => ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock', id: 'cross-model-subagent-summary', order: 5, locale: NS,
         }, ConversationModelsBound)), 'cross-model-subagent: conversation models')

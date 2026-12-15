@@ -23,7 +23,7 @@ import {
   buildAllowlistOps,
   buildLimitsOps,
 } from './routing.js'
-import { registerStatusRoute, registerTeamModelsRoute } from './status-web.js'
+import { registerStatusRoute, registerTeamModelsRoute, registerUsageRoute } from './status-web.js'
 
 const z = schema()
 
@@ -37,6 +37,7 @@ export const inject = ['tools', 'agents', 'subagents', 'llm', 'systemPrompt']
 export const Config = z.object({
   forceAgentTeams: z.boolean().default(false).volatile(),
   muteTeamNotice: z.boolean().default(false).volatile(),
+  showComposerShortcut: z.boolean().default(true).volatile(),
 })
 
 const output = {
@@ -236,6 +237,7 @@ export async function apply(ctx, config) {
 
   registerStatusRoute(ctx, id => status(null, id))
   registerTeamModelsRoute(ctx)
+  registerUsageRoute(ctx)
 
   ctx.tools.register({
     name: 'cross_model_subagent_status',
