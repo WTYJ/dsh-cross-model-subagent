@@ -52,8 +52,8 @@ function verify() {
     'tests/update-cache.test.mjs',
     'tests/update-status.test.mjs',
     'tests/updating.test.mjs',
-    'client-copy.test.mjs',
-    'client-data.test.mjs',
+    'tests/client-copy.test.mjs',
+    'tests/client-data.test.mjs',
   ])
 }
 

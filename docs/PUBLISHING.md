@@ -1,59 +1,58 @@
-# 上传到 GitHub 并启用页内更新
+# 发布、安装与更新说明
 
-本目录就是一个完整的 DSH 插件包（仓库根目录 = 包根目录），可以直接推送到 <https://github.com/WTYJ/dsh-cross-model-subagent>。
+本目录即完整的 DSH 插件包（仓库根目录 = 包根目录），对应公开仓库 <https://github.com/WTYJ/dsh-cross-model-subagent>。安装时包管理器仅打包 `package.json` 的 `files` 列表，测试与开发脚本不会进入最终用户安装。
 
-## 1. 首次推送
+## 1. 发布新版本
 
-仓库目前是空的，`main` 分支需要先有一个提交，页内更新才能读到版本。
-
-```powershell
-cd "C:\Users\MR\Desktop\dsh团队协作\dsh-cross-model-subagent"
-git init -b main
-git add .
-git commit -m "feat: cross-model worker defaults with in-page updates"
-git remote add origin https://github.com/WTYJ/dsh-cross-model-subagent.git
-git push -u origin main
-```
-
-`git add .` 会包含 `tests/` 与 `scripts/`。安装时 pnpm 只取 `files` 列出的运行时文件，测试脚本不会进入用户安装。
-
-## 2. 每次发布新版本
-
-版本号必须和提交一起移动，否则已安装的副本会一直报告旧版本，页内更新也拿不到可固定的提交。
-
-```powershell
-node scripts/release.mjs patch --push     # 或 minor / major / 2.2.0
-```
-
-脚本会：检查工作区干净 → 语法检查 → 跑全部测试 → 修改 `package.json` 版本 → 提交 → 打 `v<version>` 标签 → 推送提交和标签。
-
-## 3. 用户如何安装与更新
-
-**首次安装**使用固定到发布提交的 Git 地址。下面以 v0.2.5 为例，安装其他版本时替换为对应的完整 40 位提交号：
+版本号必须与提交和标签同步推进，否则已安装副本无法识别新版本，页内更新也无法固定到对应提交。
 
 ```sh
-dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#df0bf5f9b298d92174c6bb7fe08f6fe59a83be4c
+# 仅校验清单、语法与全部测试（不修改版本号）
+node scripts/release.mjs --check
+
+# 发布新版本（支持 patch / minor / major / 指定语义化版本号）
+node scripts/release.mjs 1.2.0 --push
 ```
 
-或 **Plugins → Add plugin** 填入同一个地址。
+在未安装全局 Node 的桌面端环境中，可通过 DSH 自带的 Electron Node 模式运行：
 
-**后续更新**：打开「模型分工」设置页底部的「版本与更新」，页面自动读取仓库最新提交与版本号；显示新版本时点「安装 vX」。安装由 DSH 插件管理器执行，目标固定到检查过的那一次提交，失败时会报告恢复结果及是否需要重启。
+```sh
+ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" scripts/release.mjs --check
+```
 
-## 4. 迁移旧包名或本地链接安装
+本地开发调试使用相邻生成的预览包 `dsh-cross-model-subagent-preview`，每次改动后执行：
 
-正式包名为 `dsh-cross-model-subagent`。DSH 校验更新前后的包名，从 `@wtyj/dsh-cross-model-subagent` 或 `@local/dsh-cross-model-subagent` 迁移时需要重新安装。本地链接或路径安装也可按以下步骤迁移。
+```sh
+node scripts/prepare-preview.mjs
+```
 
-1. 记下当前模型分工设置，再在 **Plugins** 中移除旧包。
-2. 新包名随 GitHub 版本发布后，用上面的 Git 地址安装 `dsh-cross-model-subagent`。
-3. 检查全局默认和会话覆盖。插件继续使用 `cross-model-subagent` 和 `cross-model-subagent-updates` 两个配置行 ID。如果移除旧包时清除了配置，按第一步的记录还原。
+并在插件管理器中保持正式版关闭、预览版启用；涉及 Host 侧文件（`index.js`、`status-web.js`、`updating-*.js`）改动时需重启 DSH 以刷新已缓存的 ESM 模块。
 
-迁移后的 Git 安装可在「版本与更新」中继续检查和安装后续版本。
+## 2. 用户安装与更新
 
-## 5. 更新接口的行为边界
+**首次安装**使用固定到完整 40 位发布提交的 Git 地址（以 `v1.2.0` 为例，安装其他版本时替换为对应提交号）：
 
-- 页面调用同源路由 `POST /model-delegation/update`，支持 `check` 和 `apply`，限制请求体大小为 8 KiB，并拒绝跨源请求。
-- `apply` 通过 DSH Connection 验证当前连接的所有者权限。桌面端和 Web 界面会自动携带已有凭据。检查版本继续支持无需凭据的请求。
-- `check` 读取 `api.github.com` 的最新提交与 `raw.githubusercontent.com` 的 `package.json`，两个请求都有超时与 1 MiB 响应上限；失败只报告原因，不抛异常。
-- `apply` 只接受「版本号 + 固定到 40 位 commit 的仓库地址」；提交必须属于本仓库，否则拒绝。
-- 安装、回滚、重启判定全部由 DSH `pluginManager.updateBundle` 负责，插件不直接改写 Profile 文件。
-- 更新页依赖 DSH 的 `pluginManager` 和 `webServer` 服务。通过页面安装更新还需要 `connection` 提供身份校验。
+```sh
+dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#2688f2adc16d86b9d9c8c1c072804cf67654b045
+```
+
+或在 DSH **Plugins → Add plugin** 中填入同一个地址。
+
+**后续更新**：打开「模型分工」设置页底部的「版本与更新」，页面自动读取仓库最新提交与版本号；检测到新版本后点击「安装 vX」。安装、回滚与重启提示全部由 DSH `pluginManager.updateBundle` 负责，目标自动固定到校验过的 40 位提交号。
+
+## 3. 迁移旧包名或本地链接安装
+
+正式包名为 `dsh-cross-model-subagent`。从旧包名（`@wtyj/dsh-cross-model-subagent`、`@local/dsh-cross-model-subagent`）或本地 `link:`/路径安装切换到可自更新的 Git 安装时：
+
+1. 先记下「模型分工」中的原生子智能体模型设置与团队协作偏好，然后在 **Plugins** 中移除旧包。
+2. 使用上方的固定提交 Git 地址重新安装 `dsh-cross-model-subagent`。
+3. 核对默认子智能体模型、自主选模白名单、深度/并行上限及团队协作默认设置（插件继续沿用 `cross-model-subagent` 与 `cross-model-subagent-updates` 配置行 ID）。
+
+迁移完成后，后续版本可直接在「版本与更新」中一键升级。
+
+## 4. Host 路由与安全边界
+
+- **更新路由** `POST /model-delegation/update`：仅接受 `check` 与 `apply` 两种动作，请求体上限 8 KiB，拒绝跨源请求。
+  - `check` 读取远端最新提交及该提交下的 `package.json`（10 分钟 Host 缓存；GitHub REST API 限流时自动回退至浅克隆 Git 检查）。
+  - `apply` 通过 DSH `connection` 校验所有者（`owner`）权限，仅接受校验过的版本号与本仓库 40 位固定提交号，交由 `pluginManager.updateBundle` 执行，不直接改写 Profile 文件。
+- **状态与观测路由** `/model-delegation/status`、`/model-delegation/team-models`、`/model-delegation/usage`：通过 DSH 0.3 `webServer` 注册为 `auth: 'required'`，仅允许已通过鉴权的 `owner` Peer 访问，并在单次请求中设 5 秒超时与连接断开自动取消。

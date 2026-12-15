@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
-const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
+const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const start = source.indexOf('const dict = {')
 const end = source.indexOf('// Verified theme tokens')
 assert.ok(start !== -1 && end > start, 'the dictionary block must be locatable')
@@ -19,7 +19,7 @@ const dict = sandbox.dict
 const used = [...new Set([...source.matchAll(/(?<![\w$.])t\('([A-Za-z]+)'\)/g)].map((match) => match[1]))]
 
 test('the client factory registers under the bundle manifest name', () => {
-  const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const registration = source.match(/__ModuleLoader__\.load\(\{\s*id:\s*['"]([^'"]+)['"]/)
   assert.equal(registration?.[1], manifest.name)
 })
