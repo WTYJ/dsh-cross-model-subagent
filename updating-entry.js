@@ -68,7 +68,7 @@ function readBody(req) {
 }
 
 export function apply(ctx, config = {}) {
-  return mountUpdater(ctx, config)
+  mountUpdater(ctx, config)
 }
 
 export function mountUpdater(ctx, config, { route = ROUTE, registerTool = true, fetchImpl } = {}) {
@@ -119,11 +119,13 @@ export function mountUpdater(ctx, config, { route = ROUTE, registerTool = true, 
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
+    auth: 'required',
     path: route,
-    async handler(req, res) {
+    async handler(req, res, peer) {
       if (req.method !== 'POST') { json(res, { ok: false, message: 'POST required.' }, 405); return }
-      // Electron forwards an authenticated request without Origin. Connection
-      // verifies the credentials for installation whether Origin is present or not.
+      // Electron forwards an authenticated request without Origin. DSH 0.3 WebServer
+      // authorizes the request before dispatch and passes the resolved owner Peer;
+      // the fallback path keeps standalone/legacy tests gated through Connection.
       const signal = AbortSignal.timeout(timeoutMs * 12)
       const origin = req.headers.origin
       if (typeof origin === 'string' && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) {
@@ -135,16 +137,22 @@ export function mountUpdater(ctx, config, { route = ROUTE, registerTool = true, 
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) { json(res, { ok: false, message: 'The body must be an object.' }, 400); return }
         if (payload.action !== 'check' && payload.action !== 'apply') { json(res, { ok: false, message: 'Unknown action.' }, 400); return }
         if (payload.action === 'apply') {
-          const connection = ctx.get('connection')
-          if (typeof connection?.admit !== 'function') {
-            return json(res, { ok: false, message: 'DSH authentication is unavailable in this profile.' }, 503)
-          }
-          const admission = connection.admit(req)
-          if (admission.rejection === 401) {
-            return json(res, { ok: false, message: 'Open the authenticated DSH interface and try again.' }, 401)
-          }
-          if (admission.peer?.principal.kind !== 'owner') {
-            return json(res, { ok: false, message: 'Installing updates requires DSH owner access.' }, 403)
+          if (peer !== undefined) {
+            if (peer?.principal?.kind !== 'owner') {
+              return json(res, { ok: false, message: 'Installing updates requires DSH owner access.' }, 403)
+            }
+          } else {
+            const connection = ctx.get('connection')
+            if (typeof connection?.admit !== 'function') {
+              return json(res, { ok: false, message: 'DSH authentication is unavailable in this profile.' }, 503)
+            }
+            const admission = connection.admit(req)
+            if (admission.rejection === 401) {
+              return json(res, { ok: false, message: 'Open the authenticated DSH interface and try again.' }, 401)
+            }
+            if (admission.peer?.principal.kind !== 'owner') {
+              return json(res, { ok: false, message: 'Installing updates requires DSH owner access.' }, 403)
+            }
           }
         }
         const result = await run(payload.action, payload, signal)

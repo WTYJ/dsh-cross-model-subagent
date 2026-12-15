@@ -333,14 +333,14 @@ function mountUpdate({ connection = { admit: req => req.admission } } = {}) {
     effect: mount => mount(),
   }, {}, { registerTool: false, fetchImpl })
 
-  async function call({ headers = {}, admission, body }) {
+  async function call({ headers = {}, admission, body, peer }) {
     const req = Readable.from([Buffer.from(JSON.stringify(body))])
     Object.assign(req, { method: 'POST', headers: { host: HOST, ...headers }, admission })
     const result = {}
     await handler(req, {
       writeHead(status) { result.status = status },
       end(value) { result.body = JSON.parse(value) },
-    })
+    }, peer)
     return result
   }
   async function checkInstalled() {
@@ -457,4 +457,27 @@ test('oversized update request body returns HTTP 400 JSON without crashing', asy
   assert.equal(r.status, 400)
   assert.equal(r.body.ok, false)
   assert.match(r.body.message, /too large/)
+})
+
+test('apply trusts DSH 0.3 WebServer-resolved owner peer without re-calling connection.admit', async () => {
+  const explodingConnection = {
+    admit() { throw new Error('cannot get property "connection.authentication" without inject') },
+  }
+  const u = mountUpdate({ connection: explodingConnection })
+  await u.checkInstalled()
+
+  const denied = await u.call({
+    peer: { principal: { kind: 'remote' } },
+    body: { action: 'apply', version: '0.0.2', spec: PINNED },
+  })
+  assert.equal(denied.status, 403)
+  assert.equal(u.installs.length, 0)
+
+  const ok = await u.call({
+    peer: { principal: { kind: 'owner' } },
+    body: { action: 'apply', version: '0.0.2', spec: PINNED },
+  })
+  assert.equal(ok.status, 200)
+  assert.equal(u.installs.length, 1)
+  assert.equal(u.installs[0].options.spec, PINNED)
 })
