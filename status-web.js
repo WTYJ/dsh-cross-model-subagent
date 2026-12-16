@@ -66,6 +66,7 @@ export function registerStatusRoute(ctx, readStatus) {
       selection: status.selection,
       nativeDefaultModel: status.nativeDefaultModel ?? null,
       nativeSettingsAvailable: status.nativeSettingsAvailable === true,
+      autoReview: status.autoReview ?? null,
       nativeToolPresent: status.nativeToolPresent,
       presetId: status.presetId,
       configurationInvalid: !!status.configurationError,

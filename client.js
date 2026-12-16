@@ -6,6 +6,7 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useCallback, useMemo, useRef, useId } = React
     const NS = 'crossModelSubagent'
     const CONFIG = 'cross-model-subagent'
+    const BUNDLE_ID = 'dsh-' + CONFIG
     const NATIVE_MODEL_CONFIG = 'subagent-model-selection-settings'
     const NATIVE_SUBAGENT_CONFIG = 'subagent'
     // Scoped class prefix: every selector below is nested under this id so nothing leaks to the DSH shell.
@@ -116,6 +117,41 @@ window.__ModuleLoader__.load({
       if (!after.routingEnabled) return before.routingEnabled ? [{ op: 'unset', path: ['defaultModel'] }] : []
       return [{ op: 'set', path: ['defaultModel'], value: { provider: after.defaultProvider, model: after.defaultModel } }]
     }
+    function autoReviewValue(value) {
+      const mode = value?.autoReviewMode === 'subagent' || value?.autoReviewMode === 'custom' ? value.autoReviewMode : 'session'
+      const provider = typeof value?.autoReviewProvider === 'string' ? value.autoReviewProvider.trim() : ''
+      const model = typeof value?.autoReviewModel === 'string' ? value.autoReviewModel.trim() : ''
+      return { autoReviewMode: mode, autoReviewProvider: provider, autoReviewModel: model }
+    }
+    function autoReviewOps(before, after) {
+      const ops = []
+      if (before.autoReviewMode !== after.autoReviewMode) {
+        ops.push({ op: 'set', path: ['autoReviewMode'], value: after.autoReviewMode })
+      }
+      if (after.autoReviewMode === 'custom') {
+        if (before.autoReviewProvider !== after.autoReviewProvider) {
+          ops.push({ op: 'set', path: ['autoReviewProvider'], value: after.autoReviewProvider })
+        }
+        if (before.autoReviewModel !== after.autoReviewModel) {
+          ops.push({ op: 'set', path: ['autoReviewModel'], value: after.autoReviewModel })
+        }
+      }
+      return ops
+    }
+    function autoReviewSelectValue(review) {
+      if (review.autoReviewMode === 'subagent') return '__subagent__'
+      if (review.autoReviewMode === 'custom' && review.autoReviewProvider && review.autoReviewModel) {
+        return routeKey({ provider: review.autoReviewProvider, model: review.autoReviewModel })
+      }
+      return ''
+    }
+    function autoReviewFromSelectValue(raw) {
+      if (!raw) return { autoReviewMode: 'session' }
+      if (raw === '__subagent__') return { autoReviewMode: 'subagent' }
+      const route = routeFromKey(raw)
+      if (!route.provider || !route.model) return null
+      return { autoReviewMode: 'custom', autoReviewProvider: route.provider, autoReviewModel: route.model }
+    }
     const acceptedWrite = (result) => result === true
     function routeLabel(route) {
       return route?.provider && route?.model ? route.provider + ' / ' + route.model : ''
@@ -181,6 +217,9 @@ window.__ModuleLoader__.load({
     }
     function sameRouteIdentity(left, right) {
       return !!(left && right && left.provider === right.provider && left.model === right.model)
+    }
+    function isOwnBundleSubject(subject, bundleId) {
+      return subject?.kind === 'bundle' && subject?.pkg?.name === bundleId
     }
     function teamMemberLookupIds(ids, known, refreshKey, lastRefresh) {
       return ids.filter(id => !known.has(id) || (refreshKey > 0 && lastRefresh.get(id) !== refreshKey))
@@ -264,6 +303,16 @@ window.__ModuleLoader__.load({
         quickChipTeamOn: '团队协作已开启', quickChipTeamOff: '团队协作未开启',
         quickOpenAll: '全部设置', quickRefreshCatalog: '刷新模型列表',
         quickDefaultModel: '默认子智能体模型', quickDefaultParentOption: '沿用父级模型',
+        quickAutoReviewModel: '自动审查模型', quickAutoReviewSession: '沿用当前会话模型', quickAutoReviewSubagent: '跟随默认子智能体模型',
+        autoReviewSectionTitle: '自动审查', autoReviewCardTitle: '自动审查模型',
+        autoReviewCardHint: '当会话开启 DSH 实验性「自动审查」权限模式时，改由指定模型执行工具调用前审查（零侵入路由，不改变安全拦截策略）。',
+        autoReviewModeLabel: '审查模型策略',
+        autoReviewModeSession: '沿用当前会话模型（官方默认）',
+        autoReviewModeSubagent: '跟随默认子智能体模型',
+        autoReviewModeCustom: '指定独立审查模型',
+        autoReviewCustomModel: '审查执行模型',
+        autoReviewSubagentFallback: '跟随默认子智能体模型（当前未指定，回退至会话模型）',
+        autoReviewCustomFallback: '未选择审查模型（回退至会话模型）',
         quickAllowSelection: '允许智能体自主选模', quickAllowNeedModels: '需先在全部设置中勾选可选模型。',
         quickSessionTeam: '本会话团队协作',
         quickSavedWithTeam: '已保存，并已开启本会话团队协作',
@@ -309,6 +358,10 @@ window.__ModuleLoader__.load({
         details: '适用范围与说明',
         scopeHint: '本页所有子智能体设置直接读写 DSH 原生配置（subagent-model-selection-settings 与 subagent），会话团队开关直连官方 agentTeams 接口，不包装或替换原生委派工具，天然兼容 standard / ptc / cordis 及自定义预设。subagent_fork 保持原生父模型与缓存语义。',
         updateTitle: '版本与更新', updateHint: '检查并安装此插件的 GitHub 版本。',
+        detailAboutSection: '关于与更新', detailAboutTitle: '关于本插件',
+        detailAboutHint: '开源项目信息、包标识与许可证。',
+        detailAboutPackage: '包名', detailAboutRepo: '开源仓库', detailAboutLicense: '许可证',
+        detailOpenSettings: '打开设置',
         updateCurrentVersion: '当前版本', updateLatestVersion: '最新版本', updateStatus: '状态', updateCheckedAt: '上次检查',
         updateVersionUnknown: '未知', updateVersionPending: '检查中',
         updateCheckingShort: '检查中…', updateCheckFailed: '无法检查更新。',
@@ -361,6 +414,16 @@ window.__ModuleLoader__.load({
         quickChipTeamOn: 'Agent Teams on', quickChipTeamOff: 'Agent Teams off',
         quickOpenAll: 'All settings', quickRefreshCatalog: 'Refresh model list',
         quickDefaultModel: 'Default Subagent model', quickDefaultParentOption: 'Same as parent',
+        quickAutoReviewModel: 'Auto review model', quickAutoReviewSession: 'Same as session model', quickAutoReviewSubagent: 'Follow default Subagent model',
+        autoReviewSectionTitle: 'Auto review', autoReviewCardTitle: 'Auto review model',
+        autoReviewCardHint: 'When a session uses DSH’s experimental Auto review permission mode, route pre-tool review requests to this model without modifying official safety checks.',
+        autoReviewModeLabel: 'Review model strategy',
+        autoReviewModeSession: 'Same as session model (official default)',
+        autoReviewModeSubagent: 'Follow default Subagent model',
+        autoReviewModeCustom: 'Use a dedicated review model',
+        autoReviewCustomModel: 'Review model',
+        autoReviewSubagentFallback: 'Follow default Subagent model (unset; falls back to session model)',
+        autoReviewCustomFallback: 'No review model chosen (falls back to session model)',
         quickAllowSelection: 'Allow agent model selection', quickAllowNeedModels: 'Choose allowed models in All settings first.',
         quickSessionTeam: 'Session Agent Teams',
         quickSavedWithTeam: 'Saved and enabled Agent Teams for this session',
@@ -406,6 +469,10 @@ window.__ModuleLoader__.load({
         details: 'Scope & notes',
         scopeHint: 'All Subagent settings directly read and write DSH’s official namespaces (subagent-model-selection-settings and subagent), and session teamwork toggles call DSH’s official agentTeams API without wrapping native delegation tools—compatible with standard, ptc, cordis, and custom presets. subagent_fork retains native parent-model and cache behavior.',
         updateTitle: 'Version & updates', updateHint: 'Check for and install this plugin’s GitHub releases.',
+        detailAboutSection: 'About & updates', detailAboutTitle: 'About this plugin',
+        detailAboutHint: 'Open-source repository, package identity, and license.',
+        detailAboutPackage: 'Package', detailAboutRepo: 'Repository', detailAboutLicense: 'License',
+        detailOpenSettings: 'Open settings',
         updateCurrentVersion: 'Current', updateLatestVersion: 'Latest', updateStatus: 'Status', updateCheckedAt: 'Checked',
         updateVersionUnknown: 'Unknown', updateVersionPending: 'Checking',
         updateCheckingShort: 'Checking…', updateCheckFailed: 'Could not check for updates.',
@@ -657,6 +724,29 @@ window.__ModuleLoader__.load({
   .cms-q-pop .cms-q-btn-primary:hover:not(:disabled) { background: ${C.primaryHover}; color: ${C.onPrimary}; }
 }
 `
+    const DETAIL_CSS = `
+.cms-detail-scope { container: cms-detail / inline-size; display: grid; gap: 10px; min-inline-size: 0; color: ${C.text}; font-size: ${type.body}; line-height: 1.5; }
+.cms-detail-scope .cms-stack { display: grid; gap: 10px; min-inline-size: 0; }
+.cms-detail-scope .cms-stack-sm { display: grid; gap: 6px; min-inline-size: 0; }
+.cms-detail-scope .cms-stack > .cms-idle { position: absolute; }
+.cms-detail-scope .cms-card { padding: 14px 16px; }
+.cms-detail-scope .cms-card + .cms-card { border-block-start: 0.5px solid ${C.borderSoft}; }
+.cms-detail-scope .cms-card-header { display: grid; gap: 3px; align-content: start; min-inline-size: 0; }
+.cms-detail-scope .cms-card-title { display: flex; align-items: center; gap: 6px; }
+.cms-detail-scope .cms-card-title svg { color: ${C.muted}; }
+.cms-detail-scope .cms-versions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cms-detail-scope .cms-versions > div { min-inline-size: 0; }
+.cms-detail-scope .cms-about-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 8px 14px; margin: 0; }
+@container cms-detail (inline-size >= 560px) {
+  .cms-detail-scope .cms-card { grid-template-columns: minmax(150px, 1fr) minmax(0, 2.25fr); column-gap: 20px; }
+  .cms-detail-scope .cms-versions { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.cms-detail-scope :is(a, button):focus-visible { outline: 2px solid ${C.focus}; outline-offset: 2px; }
+@media (hover: hover) {
+  .cms-detail-scope .cms-btn:enabled:hover { background: ${C.hoverBg}; }
+  .cms-detail-scope .cms-btn-primary:enabled:hover { background: ${C.primaryHover}; }
+}
+`
     // One consistent line-icon set: 1.75 stroke, currentColor, round caps/joins, no fills.
     const ICONS = {
       model: ['M12 3l7 4v10l-7 4-7-4V7z', 'M12 12l7-4', 'M12 12v9', 'M12 12L5 8'],
@@ -784,7 +874,8 @@ window.__ModuleLoader__.load({
     const UPDATE_ROUTE = '/model-delegation/update'
     const TEAM_MODELS_ROUTE = '/model-delegation/team-models'
     const USAGE_ROUTE = '/model-delegation/usage'
-    const RELEASES_URL = 'https://github.com/WTYJ/dsh-cross-model-subagent/releases'
+    const REPO_URL = 'https://github.com/WTYJ/dsh-cross-model-subagent'
+    const RELEASES_URL = REPO_URL + '/releases'
     const UPDATE_STATUSES = ['ready', 'up-to-date', 'ahead', 'forward', 'unknown-version', 'empty', 'error']
 
     async function readUpdateResponse(response, t) {
@@ -1782,6 +1873,7 @@ window.__ModuleLoader__.load({
       const feedbackTimer = useRef(null)
       const titleId = useId()
       const selectId = useId()
+      const reviewSelectId = useId()
       const usage = useDelegationUsage(sessionId, open && tab === 'usage', usageRefresh)
 
       useEffect(() => {
@@ -1822,7 +1914,7 @@ window.__ModuleLoader__.load({
       const measure = useCallback(() => {
         const rect = triggerRef.current?.getBoundingClientRect?.()
         if (!rect) return
-        setPos(popoverPosition(rect, { width: window.innerWidth, height: window.innerHeight }, 320, 340))
+        setPos(popoverPosition(rect, { width: window.innerWidth, height: window.innerHeight }, 320, 380))
       }, [])
 
       useEffect(() => {
@@ -1857,7 +1949,9 @@ window.__ModuleLoader__.load({
       const summary = quickChipSummary(nativeSnap.value, teamEnabled)
       const allow = allowlistValue(nativeSnap.value || {})
       const limits = limitsValue(limitsSnap.value || {})
+      const review = autoReviewValue(pluginSnap.value || {})
       const nativeWritable = nativeSnap.status === 'ready' && nativeSnap.writable
+      const pluginWritable = pluginSnap.status === 'ready' && pluginSnap.writable
       const agentTeamsRemote = ctx.get('remote.agentTeams')
       const canToggleTeam = typeof agentTeamsRemote?.setEnabled === 'function'
 
@@ -1906,6 +2000,30 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const selectAutoReview = async raw => {
+        const parsed = autoReviewFromSelectValue(raw)
+        if (!parsed) return
+        const current = pluginScope.getSnapshot()
+        if (saving || current.status !== 'ready' || !current.writable) return
+        const before = autoReviewValue(current.value || {})
+        const after = {
+          autoReviewMode: parsed.autoReviewMode,
+          autoReviewProvider: parsed.autoReviewProvider ?? before.autoReviewProvider,
+          autoReviewModel: parsed.autoReviewModel ?? before.autoReviewModel,
+        }
+        const ops = autoReviewOps(before, after)
+        if (!ops.length) return
+        setSaving(true); setFeedback({ ok: '', error: '' })
+        try {
+          if (acceptedWrite(await pluginScope.mutate(ops, current.revision))) showOk(t('saved'))
+          else setFeedback({ ok: '', error: t('refused') })
+        } catch (err) {
+          setFeedback({ ok: '', error: err?.message || t('error') })
+        } finally {
+          if (alive.current) setSaving(false)
+        }
+      }
+
       const toggleAllowSelection = () => {
         if (!allow.enabled && allow.allowedModels.length === 0) return
         void mutateNative([{ op: 'set', path: ['enabled'], value: !allow.enabled }])
@@ -1934,12 +2052,23 @@ window.__ModuleLoader__.load({
 
       const selectedRouteKey = summary.configured ? routeKey({ provider: nativeSnap.value.defaultModel.provider, model: nativeSnap.value.defaultModel.model }) : ''
       const knownInCatalog = !selectedRouteKey || catalog.groups.some(g => (g.models || []).some(m => routeKey({ provider: g.id, model: m.id }) === selectedRouteKey))
+      const selectedReviewKey = autoReviewSelectValue(review)
+      const reviewCustomInCatalog = !selectedReviewKey || selectedReviewKey === '__subagent__'
+        || catalog.groups.some(g => (g.models || []).some(m => routeKey({ provider: g.id, model: m.id }) === selectedReviewKey))
+      const reviewSubagentLabel = summary.configured
+        ? t('quickAutoReviewSubagent') + ' (' + summary.shortModel + ')'
+        : t('quickAutoReviewSubagent')
       const chipText = t(summary.teamEnabled ? 'quickChipTeamPrefix' : 'quickChipPrefix') + (summary.configured ? summary.shortModel : t('quickChipParent'))
       const tooltipParts = [
         t('quickChipTooltip'),
         summary.configured ? summary.fullRoute : t('parent'),
+        review.autoReviewMode === 'custom' && review.autoReviewProvider && review.autoReviewModel
+          ? t('quickAutoReviewModel') + ': ' + review.autoReviewProvider + '/' + review.autoReviewModel
+          : review.autoReviewMode === 'subagent'
+            ? t('quickAutoReviewModel') + ': ' + (summary.configured ? summary.fullRoute : t('quickAutoReviewSubagent'))
+            : '',
         t(summary.teamEnabled ? 'quickChipTeamOn' : 'quickChipTeamOff'),
-      ]
+      ].filter(Boolean)
 
       return h(React.Fragment, null,
         h('style', null, QUICK_CSS),
@@ -2005,6 +2134,23 @@ window.__ModuleLoader__.load({
                     h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
                       (m.name || m.id) + ' · ' + g.id + '/' + m.id))))),
                 catalog.loading ? h('span', { style: { fontSize: '11px', color: C.muted } }, t('modelsLoading')) : null),
+
+              h('div', { style: { display: 'grid', gap: '5px' } },
+                h('label', { htmlFor: reviewSelectId, style: { fontSize: '12px', fontWeight: 500, color: C.text } }, t('quickAutoReviewModel')),
+                h('select', {
+                  id: reviewSelectId,
+                  className: 'cms-q-select',
+                  value: selectedReviewKey,
+                  disabled: !pluginWritable || saving,
+                  onChange: e => { void selectAutoReview(e.target.value) },
+                },
+                  h(Option, { value: '' }, t('quickAutoReviewSession')),
+                  h(Option, { value: '__subagent__' }, reviewSubagentLabel),
+                  selectedReviewKey && selectedReviewKey !== '__subagent__' && !reviewCustomInCatalog
+                    ? h(Option, { value: selectedReviewKey }, review.autoReviewProvider + '/' + review.autoReviewModel) : null,
+                  catalog.groups.map(g => h(OptGroup, { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
+                    h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
+                      (m.name || m.id) + ' · ' + g.id + '/' + m.id)))))),
 
               h('div', { style: { display: 'grid', gap: '3px' } },
                 h('div', { className: 'cms-q-row' },
@@ -2280,6 +2426,63 @@ window.__ModuleLoader__.load({
       return h(ObserveTeam, { sessionId, useProjection, notifications, noticeScope })
     }
 
+    function AutoReviewSection({ scope, snap, nativeSnap, t, catalog, blocked, missing, setBusy }) {
+      const editor = useEditor(scope, snap, autoReviewValue, setBusy, t)
+      const value = editor.value
+      const saved = autoReviewValue(snap.value || {})
+      const nativeDef = defaultValue(nativeSnap?.value || {})
+      const titleId = useId()
+      const modelRef = useRef(null)
+      const modelHelpId = useId()
+      const activeText = saved.autoReviewMode === 'session'
+        ? t('autoReviewModeSession')
+        : saved.autoReviewMode === 'subagent'
+          ? (nativeDef.routingEnabled
+            ? t('autoReviewModeSubagent') + ' · ' + nativeDef.defaultProvider + '/' + nativeDef.defaultModel
+            : t('autoReviewSubagentFallback'))
+          : (saved.autoReviewProvider && saved.autoReviewModel
+            ? saved.autoReviewProvider + '/' + saved.autoReviewModel
+            : t('autoReviewCustomFallback'))
+      const submit = () => {
+        if (blocked) return
+        if (value.autoReviewMode === 'custom'
+          && !containsRoute(catalog, { provider: value.autoReviewProvider, model: value.autoReviewModel })) {
+          editor.setInvalid(true)
+          if (modelRef.current && typeof modelRef.current.focus === 'function') modelRef.current.focus()
+          return
+        }
+        if (editor.dirty) {
+          const ops = autoReviewOps(editor.baseline, value)
+          if (ops.length) void editor.save(ops)
+        }
+      }
+      const changeMode = mode => {
+        editor.change({ ...value, autoReviewMode: mode })
+      }
+      const changeRoute = route => {
+        editor.change({ ...value, autoReviewProvider: route.provider, autoReviewModel: route.model })
+      }
+      return h(Card, { title: t('autoReviewCardTitle'), titleId, hint: t('autoReviewCardHint'), icon: 'shield', headingLevel: 'h3' },
+        missing ? h(Note, { icon: 'info' }, t('unavailable')) : null,
+        !missing && snap.status === 'ready'
+          ? h('p', { style: S.effective }, t('effective'), h('strong', { className: 'cms-saved' }, activeText))
+          : null,
+        h('form', { className: 'cms-stack', 'aria-labelledby': titleId, onSubmit: e => { e.preventDefault(); submit() }, noValidate: true },
+          h(Select, { label: t('autoReviewModeLabel'), value: value.autoReviewMode, disabled: blocked, onChange: changeMode },
+            h(Option, { value: 'session' }, t('autoReviewModeSession')),
+            h(Option, { value: 'subagent' }, t('autoReviewModeSubagent')),
+            h(Option, { value: 'custom' }, t('autoReviewModeCustom'))),
+          value.autoReviewMode === 'custom'
+            ? h(ModelPicker, { t, catalog, label: t('autoReviewCustomModel'),
+              value: { provider: value.autoReviewProvider, model: value.autoReviewModel },
+              disabled: blocked, onChange: changeRoute, invalid: editor.invalid, describedBy: modelHelpId, selectRef: modelRef })
+            : null,
+          h('span', { id: modelHelpId, role: 'status', className: 'cms-field-error', hidden: !editor.invalid }, editor.invalid ? t('needModel') : ''),
+          h(EditorFooter, { editor, t, disabled: blocked }),
+        ),
+      )
+    }
+
     function ForceSection({ scope, snap, t, blocked, setBusy }) {
       const titleId = useId()
       const editor = useEditor(scope, snap, value => value.forceAgentTeams === true, setBusy, t)
@@ -2422,6 +2625,10 @@ window.__ModuleLoader__.load({
             h('div', { style: S.card },
               h(GlobalSection, { scope: nativeScope, snap: nativeSnap, t, catalog, blocked: nativeBlocked, missing: nativeMissing, setBusy: busy }),
               h(AllowlistSection, { scope: nativeScope, snap: nativeSnap, t, catalog, blocked: nativeBlocked, missing: nativeMissing, setBusy: busy }))),
+          h('section', null,
+            h('h2', { style: S.groupTitle }, t('autoReviewSectionTitle')),
+            h('div', { style: S.card },
+              h(AutoReviewSection, { scope: pluginScope, snap: pluginSnap, nativeSnap, t, catalog, blocked: pluginBlocked, missing: pluginMissing, setBusy: busy }))),
           h('section', { 'aria-labelledby': limitsTitleId },
             h('h2', { style: S.groupTitle, id: limitsTitleId }, t('limitsSectionTitle')),
             h('div', { style: S.card },
@@ -2443,13 +2650,37 @@ window.__ModuleLoader__.load({
           h(Details, { summary: t('details') }, t('scopeHint')),
         ))
     }
+    function PluginDetailAction({ subject, t, openSettings }) {
+      if (!openSettings || !isOwnBundleSubject(subject, BUNDLE_ID)) return null
+      return h(Button, { icon: 'sliders', onClick: () => { openSettings() } }, t('detailOpenSettings'))
+    }
+
+    function PluginDetailSection({ subject, t }) {
+      if (!isOwnBundleSubject(subject, BUNDLE_ID)) return null
+      return h('div', { className: 'cms-detail-scope' },
+        h('style', null, DETAIL_CSS),
+        h('h2', { style: S.groupTitle }, t('detailAboutSection')),
+        h('div', { style: S.card },
+          h(Card, { title: t('detailAboutTitle'), hint: t('detailAboutHint'), icon: 'info', headingLevel: 'h3' },
+            h('div', { className: 'cms-stack' },
+              h('dl', { className: 'cms-about-grid' },
+                h(VersionRow, { label: t('detailAboutPackage') }, h('code', { style: S.code }, BUNDLE_ID)),
+                h(VersionRow, { label: t('detailAboutRepo') },
+                  h('a', { href: REPO_URL, target: '_blank', rel: 'noopener noreferrer', style: S.link }, 'WTYJ/dsh-cross-model-subagent')),
+                h(VersionRow, { label: t('detailAboutLicense') }, h('span', { style: S.hint }, 'MIT'))),
+              h('p', { style: S.hint }, t('scopeHint')))),
+          h(UpdateSection, { t })))
+    }
+
     function PanelIcon(props) {
       const size = typeof props.size === 'number' ? props.size : 20
       return h('svg', { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor',
         strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, focusable: false },
-        h('path', { d: 'M4 6h6a4 4 0 0 1 4 4v4' }),
-        h('path', { d: 'M17 12l-3 3 3 3' }),
-        h('circle', { cx: 3.5, cy: 6, r: 1.2, fill: 'currentColor', stroke: 'none' }))
+        h('rect', { x: 9, y: 3, width: 6, height: 5.5, rx: 1.5 }),
+        h('path', { d: 'M12 8.5v3.5' }),
+        h('path', { d: 'M6.5 15.5V14a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v1.5' }),
+        h('rect', { x: 4, y: 15.5, width: 5, height: 5, rx: 1.5 }),
+        h('circle', { cx: 17.5, cy: 18, r: 2.5 }))
     }
     return {
       inject: ['slots', 'layout', 'locale', 'configForms', 'sessions', 'remote', 'remote.models', 'remote.session', 'remote.settings'],
@@ -2483,6 +2714,14 @@ window.__ModuleLoader__.load({
         function ConversationModelsBound(props) { return h(ConversationModels, { sessionId: props.sessionId, useProjection: props.useProjection, useSession: props.useSession, notifications, noticeScope }) }
         function ComposerQuickBound(props) { return h(ComposerQuickEntry, { ctx, t, sessionId: props.sessionId, useProjection: props.useProjection, useSession: props.useSession, openSettings: layout ? openSettings : null }) }
         function TeamNoticeBound() { return h(TeamNoticeOverlay, { t, notifications, openSettings: layout ? openSettings : null, noticeScope }) }
+        function PluginDetailActionBound(props) { return h(PluginDetailAction, { subject: props.subject, t, openSettings: layout ? openSettings : null }) }
+        function PluginDetailSectionBound(props) { return h(PluginDetailSection, { subject: props.subject, t }) }
+        ctx.effect(() => ctx.slots.inject('plugins.detail.actions', () => ctx.slots.register({
+          name: 'plugins.detail.actions', id: 'cross-model-subagent-open-settings', order: 5, locale: NS,
+        }, PluginDetailActionBound)), 'cross-model-subagent: plugin detail actions')
+        ctx.effect(() => ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
+          name: 'plugins.detail.section', id: 'cross-model-subagent-about-updates', order: 5, locale: NS,
+        }, PluginDetailSectionBound)), 'cross-model-subagent: plugin detail section')
         ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: 'cross-model-subagent-team-notice', locale: NS,
         }, TeamNoticeBound)), 'cross-model-subagent: team notice')

@@ -5,9 +5,11 @@ import {
   checkedRoute,
   checkedRoutes,
   resolveNativeDefault,
+  resolveAutoReviewRoute,
   buildDefaultModelOps,
   buildAllowlistOps,
   buildLimitsOps,
+  buildAutoReviewOps,
 } from '../routing.js'
 
 test('snapshotSettings reads volatile plugin preferences and ignores legacy fields', () => {
@@ -24,12 +26,34 @@ test('snapshotSettings reads volatile plugin preferences and ignores legacy fiel
     sessionDefaults: [{ sessionId: 's1', mode: 'route', provider: 'p', model: 'm' }],
     sessionRoutesJson: '{"s1":[{"provider":"p","model":"m"}]}',
   }
-  assert.deepEqual(snapshotSettings(config), { forceAgentTeams: false, muteTeamNotice: true, showComposerShortcut: true })
+  assert.deepEqual(snapshotSettings(config), {
+    forceAgentTeams: false,
+    muteTeamNotice: true,
+    showComposerShortcut: true,
+    autoReviewMode: 'session',
+    autoReviewProvider: '',
+    autoReviewModel: '',
+  })
   force = true
   mute = false
   shortcut = false
-  assert.deepEqual(snapshotSettings(config), { forceAgentTeams: true, muteTeamNotice: false, showComposerShortcut: false })
+  assert.deepEqual(snapshotSettings(config), {
+    forceAgentTeams: true,
+    muteTeamNotice: false,
+    showComposerShortcut: false,
+    autoReviewMode: 'session',
+    autoReviewProvider: '',
+    autoReviewModel: '',
+  })
   assert.equal(snapshotSettings({}).showComposerShortcut, true, 'shortcut defaults to enabled when omitted')
+  assert.deepEqual(snapshotSettings({ autoReviewMode: 'custom', autoReviewProvider: ' ds ', autoReviewModel: ' flash ' }), {
+    forceAgentTeams: false,
+    muteTeamNotice: false,
+    showComposerShortcut: true,
+    autoReviewMode: 'custom',
+    autoReviewProvider: 'ds',
+    autoReviewModel: 'flash',
+  })
 })
 
 test('checkedRoute and checkedRoutes validate exact non-duplicate routes', () => {
@@ -88,4 +112,33 @@ test('buildLimitsOps validates maxDepth >= 0, maxActiveSubagents >= 1, and null 
   assert.throws(() => buildLimitsOps({ maxDepth: -1 }), /maxDepth/)
   assert.throws(() => buildLimitsOps({ maxActiveSubagents: 0 }), /maxActiveSubagents/)
   assert.throws(() => buildLimitsOps({ maxDepth: 1.5 }), /maxDepth/)
+})
+
+test('resolveAutoReviewRoute and buildAutoReviewOps handle session, subagent, and custom modes', () => {
+  assert.deepEqual(resolveAutoReviewRoute({ autoReviewMode: 'session' }, { provider: 'ds', model: 'flash' }), {
+    mode: 'session', route: null, fallback: false,
+  })
+  assert.deepEqual(resolveAutoReviewRoute({ autoReviewMode: 'subagent' }, { provider: 'ds', model: 'flash' }), {
+    mode: 'subagent', route: { provider: 'ds', model: 'flash' }, fallback: false,
+  })
+  assert.deepEqual(resolveAutoReviewRoute({ autoReviewMode: 'subagent' }, null), {
+    mode: 'subagent', route: null, fallback: true,
+  })
+  assert.deepEqual(resolveAutoReviewRoute({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'review' }, null), {
+    mode: 'custom', route: { provider: 'ds', model: 'review' }, fallback: false,
+  })
+  assert.deepEqual(resolveAutoReviewRoute({ autoReviewMode: 'custom', autoReviewProvider: '', autoReviewModel: '' }, null), {
+    mode: 'custom', route: null, fallback: true,
+  })
+
+  assert.deepEqual(buildAutoReviewOps({ autoReviewMode: 'subagent' }), [
+    { op: 'set', path: ['autoReviewMode'], value: 'subagent' },
+  ])
+  assert.deepEqual(buildAutoReviewOps({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'review' }), [
+    { op: 'set', path: ['autoReviewMode'], value: 'custom' },
+    { op: 'set', path: ['autoReviewProvider'], value: 'ds' },
+    { op: 'set', path: ['autoReviewModel'], value: 'review' },
+  ])
+  assert.throws(() => buildAutoReviewOps({ autoReviewMode: 'bogus' }), /autoReviewMode/)
+  assert.throws(() => buildAutoReviewOps({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: '' }), /requires both/)
 })

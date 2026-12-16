@@ -48,11 +48,19 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
     getSectionOrder: () => 1,
     getContextOrder: () => 120,
   })
-  ctx.provide('llm', {
+  const llmStreams = []
+  const llmService = {
     listProviders: () => [{ id: 'gpt', name: 'GPT' }, { id: 'ds', name: 'DS' }],
     listModels: async provider => provider === 'ds' ? [{ id: 'A' }, { id: 'B' }] : [{ id: 'parent' }],
     resolveCallConfig: async (route, signal) => { signal?.throwIfAborted(); preflights.push({ ...route }); return route },
-  })
+    stream(options) {
+      return rootCtx.waterfall(llmService, 'llm/stream', options, () => {
+        llmStreams.push(options)
+        return (async function* () { yield { type: 'finish', reason: { kind: 'stop' } } })()
+      })
+    },
+  }
+  ctx.provide('llm', llmService)
   ctx.provide('agents', { list: () => [...live], get: id => live.find(agent => agent.id === id) })
   if (teamsAvailable) {
     ctx.provide('agentTeams', {
@@ -101,6 +109,12 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
           else if (op.op === 'unset' && op.path[0] === 'maxDepth') limitsState.maxDepth = 1
           else if (op.op === 'set' && op.path[0] === 'maxActiveSubagents') limitsState.maxActiveSubagents = op.value
           else if (op.op === 'unset' && op.path[0] === 'maxActiveSubagents') limitsState.maxActiveSubagents = 8
+        }
+        return
+      }
+      if (ns === 'cross-model-subagent' || ns === 'cross-model-subagent-preview') {
+        for (const op of ops) {
+          if (op.op === 'set') config[op.path[0]] = op.value
         }
         return
       }
@@ -159,7 +173,7 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
     return definition.execute({ description: 'test worker', prompt: 'work', ...args }, { agent: target, signal: new AbortController().signal })
   }
 
-  return { rootCtx, ctx, config, nativeState, limitsState, existing, original, owner, fork, agent, roots, activations, preflights, teamChanges, promptContexts, run }
+  return { rootCtx, ctx, config, nativeState, limitsState, existing, original, owner, fork, agent, roots, activations, preflights, teamChanges, promptContexts, llmStreams, run }
 }
 
 test('companion never wraps native subagent and delegates defaultModel directly to DSH native settings', async t => {
@@ -480,4 +494,45 @@ test('apply trusts DSH 0.3 WebServer-resolved owner peer without re-calling conn
   assert.equal(ok.status, 200)
   assert.equal(u.installs.length, 1)
   assert.equal(u.installs[0].options.spec, PINNED)
+})
+
+test('llm/stream routes purpose=auto-review according to autoReviewMode without affecting normal turns', async t => {
+  const f = await fixture()
+  t.after(() => f.rootCtx.fiber.dispose())
+  const drain = async iter => { for await (const _ of iter) {} }
+
+  // 1. Default session mode leaves auto-review on the session model.
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
+  assert.equal(f.llmStreams.at(-1).provider, 'gpt')
+  assert.equal(f.llmStreams.at(-1).model, 'parent')
+
+  // 2. Follow default Subagent model (`ds/A`).
+  const configure = f.ctx.tools.get('cross_model_subagent_configure', f.existing)
+  const exec = { agent: f.existing, signal: new AbortController().signal }
+  const subRes = await configure.execute({ autoReviewMode: 'subagent' }, exec)
+  assert.equal(subRes.ok, true)
+  assert.deepEqual(subRes.autoReview, { mode: 'subagent', route: { provider: 'ds', model: 'A' }, fallback: false })
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
+  assert.equal(f.llmStreams.at(-1).provider, 'ds')
+  assert.equal(f.llmStreams.at(-1).model, 'A')
+
+  // 3. Ordinary main turns (no purpose) are never rewritten.
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', messages: [] })))
+  assert.equal(f.llmStreams.at(-1).provider, 'gpt')
+  assert.equal(f.llmStreams.at(-1).model, 'parent')
+
+  // 4. Custom dedicated review model (`ds/B`).
+  const customRes = await configure.execute({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'B' }, exec)
+  assert.equal(customRes.ok, true)
+  assert.deepEqual(customRes.autoReview, { mode: 'custom', route: { provider: 'ds', model: 'B' }, fallback: false })
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
+  assert.equal(f.llmStreams.at(-1).provider, 'ds')
+  assert.equal(f.llmStreams.at(-1).model, 'B')
+
+  // 5. Missing/unavailable provider safely falls back to the session model instead of breaking review.
+  f.config.autoReviewProvider = 'offline-provider'
+  f.config.autoReviewModel = 'ghost'
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
+  assert.equal(f.llmStreams.at(-1).provider, 'gpt')
+  assert.equal(f.llmStreams.at(-1).model, 'parent')
 })

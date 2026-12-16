@@ -6,7 +6,7 @@ import vm from 'node:vm'
 // Evaluate only the pure data block. No module loader, React, browser, or DOM is simulated.
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const pure = source.split('// BEGIN PURE HELPERS')[1].split('// END PURE HELPERS')[0]
-const helpers = vm.runInNewContext(`(() => { ${pure}; return { routeKey, routeFromKey, sessionRows, defaultValue, allowlistValue, toggleAllowedRoute, allowlistOps, limitsValue, parseLimit, limitsOps, beginEdit, isDirty, rebaseDraft, draftOverlaps, globalOps, acceptedWrite, shortModelName, quickChipSummary, shouldAutoEnableTeam, popoverPosition, clampNoticePosition, formatTokensCompact, formatDurationCompact, sameRouteIdentity, observeTeam, teamNotifications, teamMemberLookupIds, teamMemberBatch } })()`)
+const helpers = vm.runInNewContext(`(() => { ${pure}; return { routeKey, routeFromKey, sessionRows, defaultValue, allowlistValue, toggleAllowedRoute, allowlistOps, limitsValue, parseLimit, limitsOps, beginEdit, isDirty, rebaseDraft, draftOverlaps, globalOps, autoReviewValue, autoReviewOps, autoReviewSelectValue, autoReviewFromSelectValue, acceptedWrite, shortModelName, quickChipSummary, shouldAutoEnableTeam, popoverPosition, clampNoticePosition, formatTokensCompact, formatDurationCompact, sameRouteIdentity, isOwnBundleSubject, observeTeam, teamNotifications, teamMemberLookupIds, teamMemberBatch } })()`)
 const plain = value => JSON.parse(JSON.stringify(value))
 
 test('client session rows use id, keep titles/current status, projections, and filter subagents', () => {
@@ -207,4 +207,25 @@ test('quick-entry helpers format short model names, chip summaries, and clamped 
   assert.deepEqual(plain(helpers.clampNoticePosition({ left: -20, top: -10 }, { width: 340, height: 180 }, { width: 1200, height: 800 })), { left: 12, top: 12 })
   assert.deepEqual(plain(helpers.clampNoticePosition({ left: 1100, top: 750 }, { width: 340, height: 180 }, { width: 1200, height: 800 })), { left: 848, top: 608 })
   assert.deepEqual(plain(helpers.clampNoticePosition({ left: 300.6, top: 220.4 }, { width: 340, height: 180 }, { width: 1200, height: 800 })), { left: 301, top: 220 })
+
+  const reviewDef = helpers.autoReviewValue({})
+  assert.deepEqual(plain(reviewDef), { autoReviewMode: 'session', autoReviewProvider: '', autoReviewModel: '' })
+  assert.equal(helpers.autoReviewSelectValue(reviewDef), '')
+  const reviewSub = helpers.autoReviewValue({ autoReviewMode: 'subagent' })
+  assert.equal(helpers.autoReviewSelectValue(reviewSub), '__subagent__')
+  const reviewCustom = helpers.autoReviewValue({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'org/flash' })
+  const key = helpers.autoReviewSelectValue(reviewCustom)
+  assert.deepEqual(plain(helpers.autoReviewFromSelectValue(key)), { autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'org/flash' })
+  assert.deepEqual(plain(helpers.autoReviewFromSelectValue('__subagent__')), { autoReviewMode: 'subagent' })
+  assert.deepEqual(plain(helpers.autoReviewFromSelectValue('')), { autoReviewMode: 'session' })
+  assert.deepEqual(plain(helpers.autoReviewOps(reviewDef, reviewCustom)), [
+    { op: 'set', path: ['autoReviewMode'], value: 'custom' },
+    { op: 'set', path: ['autoReviewProvider'], value: 'ds' },
+    { op: 'set', path: ['autoReviewModel'], value: 'org/flash' },
+  ])
+
+  assert.equal(helpers.isOwnBundleSubject({ kind: 'bundle', pkg: { name: 'dsh-cross-model-subagent' } }, 'dsh-cross-model-subagent'), true)
+  assert.equal(helpers.isOwnBundleSubject({ kind: 'bundle', pkg: { name: 'dsh-cross-model-subagent-preview' } }, 'dsh-cross-model-subagent-preview'), true)
+  assert.equal(helpers.isOwnBundleSubject({ kind: 'bundle', pkg: { name: 'other-plugin' } }, 'dsh-cross-model-subagent'), false)
+  assert.equal(helpers.isOwnBundleSubject({ kind: 'row', pkg: { name: 'dsh-cross-model-subagent' } }, 'dsh-cross-model-subagent'), false)
 })

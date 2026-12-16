@@ -13,19 +13,23 @@
  *
  * Update checks and installation live in a separate bundle row
  * (see updating-entry.js) so each concern has one owner. */
-import { resolveInstalled, schema } from './installed.js'
+import { manifestOf, resolveInstalled, schema } from './installed.js'
 import {
   snapshotSettings,
   resolveNativeDefault,
+  resolveAutoReviewRoute,
   checkedRoute,
   checkedRoutes,
   buildDefaultModelOps,
   buildAllowlistOps,
   buildLimitsOps,
+  buildAutoReviewOps,
 } from './routing.js'
 import { registerStatusRoute, registerTeamModelsRoute, registerUsageRoute } from './status-web.js'
 
 const z = schema()
+const SELF = manifestOf(import.meta.url)
+const PLUGIN_SETTINGS_NS = SELF?.localPreview === true ? 'cross-model-subagent-preview' : 'cross-model-subagent'
 
 // Re-exported so tests and diagnostics resolve packages exactly as the Host does.
 export { resolveInstalled }
@@ -38,6 +42,9 @@ export const Config = z.object({
   forceAgentTeams: z.boolean().default(false).volatile(),
   muteTeamNotice: z.boolean().default(false).volatile(),
   showComposerShortcut: z.boolean().default(true).volatile(),
+  autoReviewMode: z.union([z.const('session'), z.const('subagent'), z.const('custom')]).default('session').volatile(),
+  autoReviewProvider: z.string().default('').volatile(),
+  autoReviewModel: z.string().default('').volatile(),
 })
 
 const output = {
@@ -100,6 +107,25 @@ function readNativeLimits(ctx) {
 export async function apply(ctx, config) {
   const current = () => snapshotSettings(config)
 
+  // Route experimental Auto Review (`purpose: 'auto-review'`) through the user's
+  // configured review model via DSH's official `llm/stream` waterfall without
+  // patching `@deepseek-ai/dsh-experimental-auto-review`.
+  const rewrittenAutoReview = new WeakSet()
+  ctx.on('llm/stream', (options, next) => {
+    if (!options || options.purpose !== 'auto-review' || rewrittenAutoReview.has(options)) return next()
+    const resolved = resolveAutoReviewRoute(current(), readNativeDefault(ctx).route)
+    const target = resolved.route
+    if (!target || (target.provider === options.provider && target.model === options.model)) return next()
+    const providers = typeof ctx.llm?.listProviders === 'function' ? ctx.llm.listProviders() : null
+    if (Array.isArray(providers) && !providers.some(provider => provider.id === target.provider)) {
+      ctx.logger?.warn?.(`Auto review provider "${target.provider}" is unavailable; keeping session model ${options.provider}/${options.model}.`)
+      return next()
+    }
+    const routed = Object.freeze({ ...options, provider: target.provider, model: target.model })
+    rewrittenAutoReview.add(routed)
+    return ctx.llm.stream(routed)
+  }, { prepend: true })
+
   ctx.on('agent/created', async ({ agent, source, signal }) => {
     if (agent.session.header.origin === 'subagent') return
     if (current().forceAgentTeams && source === 'startup' && agent.session.firstLiveSeq === 0) {
@@ -152,6 +178,8 @@ export async function apply(ctx, config) {
     try { selection = resolveNativeDefault(native.route) } catch (error) { configurationError = error.message }
     const { policy, error: policyError } = readNativePolicy(ctx)
     const delegationReady = target ? hasNativeDelegation(ctx, target) : false
+    const settingsSnapshot = current()
+    const autoReview = resolveAutoReviewRoute(settingsSnapshot, native.route)
     return {
       sessionId: id,
       callingAgentSessionId: agent?.id ?? null,
@@ -160,8 +188,9 @@ export async function apply(ctx, config) {
       selection,
       nativeDefaultModel: native.route,
       nativeSettingsAvailable: native.available,
+      autoReview,
       limits: readNativeLimits(ctx),
-      settings: current(),
+      settings: settingsSnapshot,
       configurationError,
       presetId: presetIdOf(ctx, target),
       nativeToolPresent: delegationReady,
@@ -215,8 +244,16 @@ export async function apply(ctx, config) {
       maxDepth: request.maxDepth,
       maxActiveSubagents: request.maxActiveSubagents,
     })
-    if (modelOps.length === 0 && limitOps.length === 0) {
-      throw new Error('Specify at least one setting to update (mode, allowModelSelection, allowedModels, maxDepth, or maxActiveSubagents).')
+    const autoReviewOps = buildAutoReviewOps({
+      autoReviewMode: request.autoReviewMode,
+      autoReviewProvider: request.autoReviewProvider,
+      autoReviewModel: request.autoReviewModel,
+    })
+    if (request.autoReviewMode === 'custom' || request.autoReviewProvider !== undefined || request.autoReviewModel !== undefined) {
+      await validateCatalogRoute(ctx.llm, checkedRoute(request.autoReviewProvider, request.autoReviewModel), signal)
+    }
+    if (modelOps.length === 0 && limitOps.length === 0 && autoReviewOps.length === 0) {
+      throw new Error('Specify at least one setting to update (mode, allowModelSelection, allowedModels, maxDepth, maxActiveSubagents, or autoReviewMode).')
     }
     signal?.throwIfAborted()
     const settingsService = ctx.get('settings')
@@ -231,6 +268,9 @@ export async function apply(ctx, config) {
     }
     if (limitOps.length > 0) {
       await settingsService.mutate(NATIVE_SUBAGENT_NS, limitOps)
+    }
+    if (autoReviewOps.length > 0) {
+      await settingsService.mutate(PLUGIN_SETTINGS_NS, autoReviewOps)
     }
     return { ok: true, ...status(agent, null) }
   }
@@ -273,6 +313,9 @@ export async function apply(ctx, config) {
         },
         maxDepth: { type: ['integer', 'null'], minimum: 0 },
         maxActiveSubagents: { type: ['integer', 'null'], minimum: 1 },
+        autoReviewMode: { type: 'string', enum: ['session', 'subagent', 'custom'] },
+        autoReviewProvider: { type: 'string' },
+        autoReviewModel: { type: 'string' },
       },
       additionalProperties: false,
     },

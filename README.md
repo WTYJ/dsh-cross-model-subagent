@@ -2,9 +2,9 @@
 
 **DSH 0.3+ 原生同步控制中心 & 分工观测插件**：在聊天输入框原地切换默认子代理模型、实时观测主/子代理 Token 分流占比与耗时，并在统一面板中管理 DSH 原生子智能体模型、自主选模白名单、递归与并行上限，以及 Agent Teams 协作设置。
 
-- **零侵入原生同步**：不包装或替换 `@deepseek-ai/dsh-tool-subagent`，所有设置直连 DSH 官方命名空间与远程接口，与官方界面双向实时同步，天然兼容 `standard` / `ptc` / `cordis` 及自定义预设。
+- **零侵入原生同步**：不包装或替换 `@deepseek-ai/dsh-tool-subagent` 或 `@deepseek-ai/dsh-experimental-auto-review`，所有设置直连 DSH 官方命名空间、远程接口与 `llm/stream` 路由钩子，与官方界面双向实时同步，天然兼容 `standard` / `ptc` / `cordis` 及自定义预设。
 - **仓库**：<https://github.com/WTYJ/dsh-cross-model-subagent>
-- **包名**：`dsh-cross-model-subagent`（当前版本 `v1.2.0`）
+- **包名**：`dsh-cross-model-subagent`（当前版本 `v1.3.0`）
 
 ---
 
@@ -35,9 +35,10 @@ dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#2688f2adc16d
 - 团队协作未开启时显示 `子代理：模型名`（或 `子代理：沿用父模型`）；
 - 团队协作已开启时以绿点 + 主题色高亮显示 **`团队 · 模型名`**。
 
-点击展开固定尺寸（`320×340`）双标签浮层：
+点击展开固定尺寸（`320×380`）双标签浮层：
 - **快捷设置**：
   - 原地切换 **默认子智能体模型**（手动选定具体模型时，如本会话团队协作尚未开启会自动打开）。
+  - 原地切换 **自动审查模型**（沿用当前会话模型 / 跟随默认子智能体模型 / 指定独立审查模型）。
   - 快捷开关 **允许智能体自主选模** 与 **本会话团队协作**（已有模型请求的会话关闭前会二次确认）。
   - 底部显示当前最大深度/并行上限摘要，以及 **「全部设置 →」** 跳转入口。
 - **本次分工**（带子代理数量角标）：
@@ -58,6 +59,7 @@ dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#2688f2adc16d
 - **子智能体模型**（直连 `subagent-model-selection-settings`，与 **Plugins → 子智能体** 双向同步）：
   - **默认子智能体模型**（`defaultModel`）：对所有会话的下一次普通 `subagent` 委派即时生效，`subagent_fork` 保持原生父模型与缓存语义。
   - **智能体自主选模**（`enabled` / `allowedModels`）：开启时至少勾选一个白名单模型，关闭时保留已勾选列表。
+- **自动审查模型**（零侵入 `llm/stream` 路由）：当会话开启 DSH 实验性「自动审查」权限模式时，可将工具调用前的 `purpose: "auto-review"` 审查请求路由至默认子智能体模型或独立审查模型，不削弱原生安全拦截策略。
 - **子智能体限制**（直连 `subagent`，与 **Plugins → 子智能体 → 限制** 双向同步）：
   - **最大递归深度**（`maxDepth ≥ 0`）与 **并行上限**（`maxActiveSubagents ≥ 1`），支持一键恢复默认。
 - **团队协作**：
@@ -68,6 +70,9 @@ dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#2688f2adc16d
 启用 Agent Teams 的会话有新成员加入时，右上角弹出成员模型确认浮窗：
 - **自由拖动与复位**：按住标题栏即可拖动到窗口任意位置（自动限制在可视区域内并记住位置），双击标题栏恢复默认右上角位置。
 - 支持手动刷新成员模型、点击 **「打开设置」** 定位到该会话、点 `×` 临时关闭，或点 **「不再弹出」**（可随时在设置页重新开启）。
+
+### 5. 插件详情页集成
+- 在 DSH **插件 → 模型分工** 详情页中，通过 `meta.detail` 渲染面向已安装用户的中英文功能介绍（隐藏首次安装命令），并在右上角提供 **「打开设置」** 按钮，正文下方挂载 **「关于与更新」**（仓库/包信息 + 页内检查更新与一键安装）。
 
 ---
 

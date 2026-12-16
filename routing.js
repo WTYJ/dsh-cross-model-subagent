@@ -11,12 +11,66 @@ function readField(value) {
   return value && typeof value.get === 'function' ? value.get() : value
 }
 
+export const AUTO_REVIEW_MODES = ['session', 'subagent', 'custom']
+
 export function snapshotSettings(config) {
+  const rawMode = readField(config?.autoReviewMode)
+  const autoReviewMode = AUTO_REVIEW_MODES.includes(rawMode) ? rawMode : 'session'
+  const rawProvider = readField(config?.autoReviewProvider)
+  const rawModel = readField(config?.autoReviewModel)
   return {
     forceAgentTeams: readField(config?.forceAgentTeams) === true,
     muteTeamNotice: readField(config?.muteTeamNotice) === true,
     showComposerShortcut: readField(config?.showComposerShortcut) !== false,
+    autoReviewMode,
+    autoReviewProvider: typeof rawProvider === 'string' ? rawProvider.trim() : '',
+    autoReviewModel: typeof rawModel === 'string' ? rawModel.trim() : '',
   }
+}
+
+export function resolveAutoReviewRoute(settings, nativeDefaultRoute) {
+  const mode = AUTO_REVIEW_MODES.includes(settings?.autoReviewMode) ? settings.autoReviewMode : 'session'
+  if (mode === 'session') return { mode: 'session', route: null, fallback: false }
+  if (mode === 'subagent') {
+    if (nativeDefaultRoute && typeof nativeDefaultRoute.provider === 'string' && nativeDefaultRoute.provider.trim()
+      && typeof nativeDefaultRoute.model === 'string' && nativeDefaultRoute.model.trim()) {
+      return { mode: 'subagent', route: checkedRoute(nativeDefaultRoute.provider, nativeDefaultRoute.model), fallback: false }
+    }
+    return { mode: 'subagent', route: null, fallback: true }
+  }
+  if (typeof settings?.autoReviewProvider === 'string' && settings.autoReviewProvider.trim()
+    && typeof settings?.autoReviewModel === 'string' && settings.autoReviewModel.trim()) {
+    return { mode: 'custom', route: checkedRoute(settings.autoReviewProvider, settings.autoReviewModel), fallback: false }
+  }
+  return { mode: 'custom', route: null, fallback: true }
+}
+
+export function buildAutoReviewOps({ autoReviewMode, autoReviewProvider, autoReviewModel }) {
+  const ops = []
+  if (autoReviewMode === undefined && autoReviewProvider === undefined && autoReviewModel === undefined) return ops
+  if (autoReviewMode !== undefined && !AUTO_REVIEW_MODES.includes(autoReviewMode)) {
+    throw new Error('autoReviewMode must be session, subagent, or custom.')
+  }
+  if (autoReviewMode === 'custom') {
+    const route = checkedRoute(autoReviewProvider, autoReviewModel)
+    ops.push(
+      { op: 'set', path: ['autoReviewMode'], value: 'custom' },
+      { op: 'set', path: ['autoReviewProvider'], value: route.provider },
+      { op: 'set', path: ['autoReviewModel'], value: route.model },
+    )
+    return ops
+  }
+  if (autoReviewMode !== undefined) {
+    ops.push({ op: 'set', path: ['autoReviewMode'], value: autoReviewMode })
+  }
+  if (autoReviewProvider !== undefined || autoReviewModel !== undefined) {
+    const route = checkedRoute(autoReviewProvider, autoReviewModel)
+    ops.push(
+      { op: 'set', path: ['autoReviewProvider'], value: route.provider },
+      { op: 'set', path: ['autoReviewModel'], value: route.model },
+    )
+  }
+  return ops
 }
 
 export function checkedRoute(provider, model) {

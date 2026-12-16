@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Model delegation",
-    "description": "DSH 0.3+ native-synced model delegation control center and observatory: switch default Subagent models and inspect live token offload/duration right from the chat composer, manage allowlists, limits, Agent Teams toggles, and draggable team model notices in one place, with in-page updates."
+    "description": "DSH 0.3+ native-synced model delegation control center and observatory: switch default Subagent and Auto Review models and inspect live token offload/duration right from the chat composer, manage allowlists, limits, Agent Teams toggles, and draggable team model notices in one place, with in-page updates.",
+    "detail": "docs/DETAIL.en.md"
   }
 }
