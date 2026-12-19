@@ -25,7 +25,7 @@ import {
   buildLimitsOps,
   buildAutoReviewOps,
 } from './routing.js'
-import { registerStatusRoute, registerTeamModelsRoute, registerUsageRoute } from './status-web.js'
+import { createAutoReviewTracker, registerStatusRoute, registerTeamModelsRoute, registerUsageRoute } from './status-web.js'
 
 const z = schema()
 const SELF = manifestOf(import.meta.url)
@@ -106,24 +106,53 @@ function readNativeLimits(ctx) {
 
 export async function apply(ctx, config) {
   const current = () => snapshotSettings(config)
+  const autoReviewTracker = createAutoReviewTracker()
+  ctx.effect(() => () => autoReviewTracker.clear(), 'cross-model-subagent: auto-review usage')
+
+  function tapAutoReviewStream(stream, sessionId, route) {
+    if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') return stream
+    return (async function* () {
+      const complete = autoReviewTracker.begin(sessionId, route)
+      let latestUsage = null
+      let finishKind = null
+      try {
+        for await (const chunk of stream) {
+          if (chunk?.type === 'usage' && chunk.usage) latestUsage = chunk.usage
+          else if (chunk?.type === 'finish') finishKind = chunk.reason?.kind ?? null
+          yield chunk
+        }
+      } finally {
+        complete({ usage: latestUsage, ok: finishKind === 'stop' })
+      }
+    })()
+  }
 
   // Route experimental Auto Review (`purpose: 'auto-review'`) through the user's
   // configured review model via DSH's official `llm/stream` waterfall without
-  // patching `@deepseek-ai/dsh-experimental-auto-review`.
+  // patching `@deepseek-ai/dsh-experimental-auto-review`, while tracking actual
+  // review token usage, call count, and duration in memory.
   const rewrittenAutoReview = new WeakSet()
   ctx.on('llm/stream', (options, next) => {
     if (!options || options.purpose !== 'auto-review' || rewrittenAutoReview.has(options)) return next()
     const resolved = resolveAutoReviewRoute(current(), readNativeDefault(ctx).route)
     const target = resolved.route
-    if (!target || (target.provider === options.provider && target.model === options.model)) return next()
-    const providers = typeof ctx.llm?.listProviders === 'function' ? ctx.llm.listProviders() : null
-    if (Array.isArray(providers) && !providers.some(provider => provider.id === target.provider)) {
-      ctx.logger?.warn?.(`Auto review provider "${target.provider}" is unavailable; keeping session model ${options.provider}/${options.model}.`)
-      return next()
+    let finalRoute = { provider: options.provider, model: options.model }
+    let stream
+    if (target && (target.provider !== options.provider || target.model !== options.model)) {
+      const providers = typeof ctx.llm?.listProviders === 'function' ? ctx.llm.listProviders() : null
+      if (Array.isArray(providers) && !providers.some(provider => provider.id === target.provider)) {
+        ctx.logger?.warn?.(`Auto review provider "${target.provider}" is unavailable; keeping session model ${options.provider}/${options.model}.`)
+        stream = next()
+      } else {
+        finalRoute = target
+        const routed = Object.freeze({ ...options, provider: target.provider, model: target.model })
+        rewrittenAutoReview.add(routed)
+        stream = ctx.llm.stream(routed)
+      }
+    } else {
+      stream = next()
     }
-    const routed = Object.freeze({ ...options, provider: target.provider, model: target.model })
-    rewrittenAutoReview.add(routed)
-    return ctx.llm.stream(routed)
+    return tapAutoReviewStream(stream, options.sessionId, finalRoute)
   }, { prepend: true })
 
   ctx.on('agent/created', async ({ agent, source, signal }) => {
@@ -277,7 +306,7 @@ export async function apply(ctx, config) {
 
   registerStatusRoute(ctx, id => status(null, id))
   registerTeamModelsRoute(ctx)
-  registerUsageRoute(ctx)
+  registerUsageRoute(ctx, autoReviewTracker)
 
   ctx.tools.register({
     name: 'cross_model_subagent_status',

@@ -6,7 +6,7 @@ A native-synced model delegation control center and observatory for DSH 0.3+: le
 
 - **Chat Composer Quick Entry**: In any root conversation, click **`Subagent: …`** (or highlighted **`Team · …`** when Agent Teams is enabled) next to the model selector to open a fixed-size dual-tab popover:
   - **Quick settings**: Switch the default Subagent model (auto-enabling Agent Teams for the session when a concrete model is chosen), switch the Auto Review model, toggle agent model selection, and toggle session Agent Teams in place.
-  - **Delegation**: Inspect the live main-vs-subagent token offload bar, total & effective (excl. cache read) offload share, per-model breakdown, and per-member status, duration, and 4-bucket token tooltips.
+  - **Session usage**: Inspect the full session’s main-vs-subagent token offload bar, total & uncached (excl. cache read) offload share, per-model breakdown, Auto Review call count & token usage, and per-member status, duration, and 4-bucket token tooltips.
 - **Full Control Center**: Open **Model delegation** in the sidebar (or click **Open settings** at the top right of this page) with a one-click **← Back to conversation** button:
   - **Subagent models**: Directly edits DSH’s native `subagent-model-selection-settings` (`defaultModel`, `enabled`, `allowedModels`), staying 100% synced with **Plugins → Subagent**.
   - **Auto review model**: When a session uses DSH’s experimental Auto Review permission preset, route pre-tool review requests to the session model, the default Subagent model, or a dedicated review model.

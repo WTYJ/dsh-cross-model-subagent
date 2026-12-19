@@ -319,20 +319,24 @@ window.__ModuleLoader__.load({
         quickLimitsSummary: '最大深度 {depth} · 并行上限 {active}',
         quickPreferenceTitle: '聊天快捷入口', quickPreferenceHint: '在对话输入框右下角显示紧凑的模型分工状态与快捷菜单。',
         quickPreferenceToggle: '在聊天输入框显示模型分工快捷入口',
-        quickTabSettings: '快捷设置', quickTabUsage: '本次分工',
+        quickTabSettings: '快捷设置', quickTabUsage: '会话用量',
+        quickGroupModels: '模型路由', quickGroupControls: '协作开关',
         usageSectionTitle: '分工观测', usageCardTitle: '会话模型与用量',
         usageCardHint: '聚合该根会话及所有层级子代理的实际模型、耗时与 Token 分流占比（已排除 fork 继承重复计数）。',
         usageLoading: '正在统计会话分工数据…', usageError: '暂时无法读取该会话的分工统计。',
         usageEmpty: '该会话尚未产生模型请求或子代理委派记录。',
         usageNoChildren: '尚未产生子代理委派，当前消耗均来自主代理。',
-        usageMetricTotal: '总 Token', usageMetricEffective: '有效 Token', usageMetricEffectiveHint: '不含缓存读取',
+        usageMetricTotal: '总 Token', usageMetricEffective: '非缓存 Token', usageMetricEffectiveHint: '输入 + 缓存写 + 输出，不含缓存读',
         usageMetricOffload: '子代理分流', usageMetricChildren: '子代理数',
-        usageOffloadLine: '子代理分流 {share}%', usageEffectiveShare: '有效消耗分流 {share}%',
+        usageOffloadLine: '子代理分流 {share}%', usageEffectiveShare: '非缓存分流 {share}%',
         usageByModel: '按模型分布', usageMembers: '成员明细',
-        usageRootRole: '主代理', usageCrossModel: '跨模型', usageExternal: '外部执行',
+        usageRootRole: '主代理', usageSubagentRole: '子代理', usageCrossModel: '跨模型', usageExternal: '外部执行',
         usageRunning: '运行中', usageDone: '已完成', usageReadFailed: '读取失败',
         usageBreakdownTip: '输入 {in} · 缓存读 {read} · 缓存写 {write} · 输出 {out}',
         usageTruncated: '子代理树节点过多，仅统计前 50 个会话。',
+        usageAutoReview: '自动审查', usageAutoReviewCalls: '{count} 次', usageAutoReviewFailed: '失败 {count}',
+        usageAutoReviewEffective: '非缓存 {tokens}',
+        usageAutoReviewHint: '统计本次运行期间的自动审查调用（DSH 不持久化审查日志），独立于上方主/子代理分流统计。',
         teamsTitle: '团队协作',
         forceTitle: '新会话默认', forceHint: '应用于之后新建的根会话。', forceLabel: '新建根会话自动启用团队协作',
         sessionTeamTitle: '已有会话开关', sessionTeamHint: '直连 DSH 官方团队协作接口，与会话模型／推理菜单实时同步。',
@@ -430,20 +434,24 @@ window.__ModuleLoader__.load({
         quickLimitsSummary: 'Max depth {depth} · Parallel {active}',
         quickPreferenceTitle: 'Chat shortcut', quickPreferenceHint: 'Show a compact delegation status chip and quick menu in the chat input bar.',
         quickPreferenceToggle: 'Show Model delegation shortcut in chat input',
-        quickTabSettings: 'Quick settings', quickTabUsage: 'Delegation',
+        quickTabSettings: 'Quick settings', quickTabUsage: 'Session usage',
+        quickGroupModels: 'Model routing', quickGroupControls: 'Collaboration',
         usageSectionTitle: 'Observatory', usageCardTitle: 'Session models & usage',
         usageCardHint: 'Aggregates actual models, duration, and token offload share across the root session and all subagent levels (excluding inherited fork prefixes).',
         usageLoading: 'Loading delegation stats…', usageError: 'Could not load delegation stats for this session.',
         usageEmpty: 'No model requests or subagent delegations recorded in this session yet.',
         usageNoChildren: 'No subagent delegations yet; all usage so far is from the main agent.',
-        usageMetricTotal: 'Total tokens', usageMetricEffective: 'Effective tokens', usageMetricEffectiveHint: 'Excl. cache read',
+        usageMetricTotal: 'Total tokens', usageMetricEffective: 'Uncached tokens', usageMetricEffectiveHint: 'Input + cache write + output, excl. cache read',
         usageMetricOffload: 'Subagent offload', usageMetricChildren: 'Subagents',
-        usageOffloadLine: 'Subagent offload {share}%', usageEffectiveShare: 'Effective share {share}%',
+        usageOffloadLine: 'Subagent offload {share}%', usageEffectiveShare: 'Uncached share {share}%',
         usageByModel: 'By model', usageMembers: 'Members',
-        usageRootRole: 'Main agent', usageCrossModel: 'Cross-model', usageExternal: 'External',
+        usageRootRole: 'Main agent', usageSubagentRole: 'Subagents', usageCrossModel: 'Cross-model', usageExternal: 'External',
         usageRunning: 'Running', usageDone: 'Done', usageReadFailed: 'Read failed',
         usageBreakdownTip: 'Input {in} · Cache read {read} · Cache write {write} · Output {out}',
         usageTruncated: 'Subagent tree truncated to the first 50 sessions.',
+        usageAutoReview: 'Auto review', usageAutoReviewCalls: '{count} calls', usageAutoReviewFailed: '{count} failed',
+        usageAutoReviewEffective: 'Uncached {tokens}',
+        usageAutoReviewHint: 'Tracks in-memory Auto review calls during this run (not persisted by DSH), separate from main/subagent offload above.',
         teamsTitle: 'Agent Teams',
         forceTitle: 'New sessions', forceHint: 'Applies to newly created root sessions.', forceLabel: 'Enable teamwork automatically for new root sessions',
         sessionTeamTitle: 'Existing sessions', sessionTeamHint: 'Calls DSH’s official Agent Teams API directly, staying in sync with the conversation model menu.',
@@ -513,15 +521,44 @@ window.__ModuleLoader__.load({
       primary: 'var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary))',
       primaryHover: 'var(--dsw-alias-button-primary-hover, var(--dsw-alias-brand-primary))',
       brand: 'var(--dsw-alias-brand-primary)',
+      accent: 'var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary))',
+      accentSoft: 'var(--dsw-alias-state-business-tertiary, color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent))',
+      violet: 'var(--dsw-alias-state-done-primary, var(--dsw-alias-chart-tools, #8b5cf6))',
+      chartBlue: 'var(--dsw-alias-chart-messages, var(--dsw-alias-state-business-primary))',
       onPrimary: 'var(--dsw-alias-label-primary-foreground, var(--dsw-alias-label-primary-inverted))',
-      switchThumb: 'var(--dsw-alias-switch-thumb, var(--dsw-alias-label-primary-foreground, #fff))',
+      onColor: 'var(--dsw-alias-label-on-color, #fff)',
+      switchThumb: 'var(--dsw-alias-switch-thumb, var(--dsw-alias-label-on-color, #fff))',
       error: 'var(--dsw-alias-state-error-primary)',
       ok: 'var(--dsw-alias-state-success-primary)',
+      okSoft: 'var(--dsw-alias-state-success-tertiary, color-mix(in srgb, var(--dsw-alias-state-success-primary) 16%, transparent))',
       warn: 'var(--dsw-alias-state-warn-primary)',
+      warnSoft: 'var(--dsw-alias-state-warn-tertiary, color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent))',
       focus: 'var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary)))',
       radiusSm: 'var(--dsw-radius-sm, 6px)',
       radiusMd: 'var(--dsw-radius-md, 8px)',
       radiusLg: 'var(--dsw-radius-lg, 12px)',
+    }
+    const MODEL_COLORS = [C.accent, C.violet, C.ok, C.warn, C.chartBlue]
+    function buildModelColorMap(data) {
+      const map = new Map()
+      const assign = route => {
+        if (!route?.provider || !route?.model) return
+        const key = routeKey(route)
+        if (!map.has(key)) map.set(key, MODEL_COLORS[map.size % MODEL_COLORS.length])
+      }
+      for (const item of data?.byModel || []) assign(item)
+      assign(data?.root?.route)
+      for (const child of data?.children || []) assign(child.route)
+      for (const item of data?.autoReview?.byModel || []) assign(item)
+      return map
+    }
+    function modelTagStyle(color) {
+      if (!color) return undefined
+      return {
+        color,
+        borderColor: 'color-mix(in srgb, ' + color + ' 45%, transparent)',
+        backgroundColor: 'color-mix(in srgb, ' + color + ' 12%, ' + C.surface + ')',
+      }
     }
     // Native DSH 0.3 typography scale: 20px title, 13px body/headings, 12px hints, 11px metadata.
     const type = { title: '20px', section: '13px', body: '13px', detail: '12px', meta: '11px' }
@@ -537,7 +574,7 @@ window.__ModuleLoader__.load({
       sub: { color: C.secondary, fontSize: type.detail, margin: 0, lineHeight: 1.5, maxInlineSize: '64ch' },
       groupTitle: { fontSize: type.detail, fontWeight: 600, lineHeight: 1.4, color: C.secondary,
         margin: '0 0 8px', paddingInline: '2px' },
-      card: { border: '0.5px solid ' + C.borderSoft, borderRadius: C.radiusLg, background: C.surface },
+      card: { border: '0.5px solid ' + C.border, borderRadius: C.radiusLg, background: C.surface, boxShadow: '0 1px 2px rgba(0, 0, 0, 0.05)' },
       heading: { fontSize: type.body, fontWeight: 600, lineHeight: 1.4, margin: 0, color: C.text },
       tag: { display: 'inline-flex', alignItems: 'center', fontSize: type.meta, fontWeight: 500,
         padding: '2px 8px', borderRadius: '999px', background: C.surfaceAlt, border: '0.5px solid ' + C.borderSoft },
@@ -599,26 +636,49 @@ window.__ModuleLoader__.load({
 #${ROOT} .cms-stack-sm { display: grid; gap: 6px; min-inline-size: 0; }
 #${ROOT} .cms-stack > .cms-idle,
 #${ROOT} .cms-feedback:not(:has(> :not(.cms-idle))) { position: absolute; }
-#${ROOT} .cms-card { padding: 14px 16px; }
+#${ROOT} .cms-hero-row { display: flex; align-items: center; gap: 10px; margin: 0 0 4px; }
+#${ROOT} .cms-hero-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: 32px; height: 32px; border-radius: 9px;
+  color: ${C.accent};
+  background: color-mix(in srgb, ${C.accent} 14%, ${C.surfaceAlt});
+  border: 0.5px solid color-mix(in srgb, ${C.accent} 32%, transparent);
+}
+#${ROOT} .cms-card { padding: 16px 18px; }
 #${ROOT} .cms-card + .cms-card { border-block-start: 0.5px solid ${C.borderSoft}; }
-#${ROOT} .cms-card-header { display: grid; gap: 3px; align-content: start; min-inline-size: 0; }
-#${ROOT} .cms-card-title { display: flex; align-items: center; gap: 6px; }
-#${ROOT} .cms-card-title svg { color: ${C.muted}; }
+#${ROOT} .cms-card-header { display: grid; gap: 4px; align-content: start; min-inline-size: 0; }
+#${ROOT} .cms-card-title { display: flex; align-items: center; gap: 8px; }
+#${ROOT} .cms-card-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: 24px; height: 24px; border-radius: 6px;
+  color: var(--cms-ic, ${C.muted});
+  background: color-mix(in srgb, var(--cms-ic, ${C.muted}) 13%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--cms-ic, ${C.muted}) 28%, transparent);
+}
+#${ROOT} .cms-card-icon svg { color: inherit; }
 #${ROOT} .cms-limits-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 14px; }
 #${ROOT} .cms-kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-#${ROOT} .cms-kpi { padding: 8px 10px; border-radius: ${C.radiusMd}; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; display: grid; gap: 2px; min-inline-size: 0; }
-#${ROOT} .cms-kpi-label { font-size: ${type.meta}; color: ${C.muted}; }
-#${ROOT} .cms-kpi-val { font-size: 15px; font-weight: 600; color: ${C.text}; font-variant-numeric: tabular-nums; }
-#${ROOT} .cms-bar { display: flex; height: 6px; border-radius: 999px; overflow: hidden; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; }
+#${ROOT} .cms-kpi { padding: 10px 12px; border-radius: ${C.radiusMd}; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; display: grid; gap: 3px; min-inline-size: 0; }
+#${ROOT} .cms-kpi-label { font-size: ${type.meta}; color: ${C.muted}; font-weight: 500; }
+#${ROOT} .cms-kpi-val { font-size: 16px; line-height: 1.2; font-weight: 650; color: ${C.text}; font-variant-numeric: tabular-nums; }
+#${ROOT} .cms-bar { display: flex; height: 7px; border-radius: 999px; overflow: hidden; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; }
 #${ROOT} .cms-bar-root { background: ${C.borderControl}; transition: width 200ms ease; }
-#${ROOT} .cms-bar-child { background: ${C.brand}; transition: width 200ms ease; }
-#${ROOT} .cms-usage-list { display: grid; gap: 4px; }
-#${ROOT} .cms-usage-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: ${C.radiusSm}; background: ${C.surfaceAlt}; font-size: ${type.detail}; }
+#${ROOT} .cms-bar-child { background: ${C.accent}; transition: width 200ms ease; }
+#${ROOT} .cms-usage-list { display: grid; gap: 5px; }
+#${ROOT} .cms-usage-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 7px; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; font-size: ${type.detail}; }
+#${ROOT} .cms-usage-row-col { display: grid; gap: 5px; padding: 7px 10px; border-radius: 7px; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; font-size: ${type.detail}; }
+#${ROOT} .cms-usage-row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-inline-size: 0; }
+#${ROOT} .cms-sharebar { height: 2.5px; border-radius: 999px; background: ${C.surface}; overflow: hidden; }
+#${ROOT} .cms-sharefill { height: 100%; border-radius: 999px; opacity: 0.85; }
 #${ROOT} .cms-usage-left { display: flex; align-items: center; gap: 6px; min-inline-size: 0; flex: 1 1 auto; }
 #${ROOT} .cms-usage-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: ${C.text}; font-weight: 500; }
 #${ROOT} .cms-usage-right { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; font-variant-numeric: tabular-nums; color: ${C.secondary}; }
 #${ROOT} .cms-pill { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: ${C.surface}; border: 0.5px solid ${C.border}; color: ${C.secondary}; flex: 0 0 auto; }
-#${ROOT} .cms-pill-brand { color: ${C.brand}; border-color: ${C.brand}; }
+#${ROOT} .cms-pill-brand { color: ${C.violet}; border-color: color-mix(in srgb, ${C.violet} 48%, transparent); background: color-mix(in srgb, ${C.violet} 12%, ${C.surface}); }
+#${ROOT} .cms-pill-accent { color: ${C.accent}; border-color: color-mix(in srgb, ${C.accent} 48%, transparent); background: color-mix(in srgb, ${C.accent} 12%, ${C.surface}); }
+#${ROOT} .cms-pill-ok { color: ${C.ok}; border-color: color-mix(in srgb, ${C.ok} 48%, transparent); background: color-mix(in srgb, ${C.ok} 12%, ${C.surface}); }
+#${ROOT} .cms-pill-warn { color: ${C.warn}; border-color: color-mix(in srgb, ${C.warn} 48%, transparent); background: color-mix(in srgb, ${C.warn} 12%, ${C.surface}); }
+#${ROOT} .cms-swatch { width: 7px; height: 7px; border-radius: 2px; flex: 0 0 auto; }
 #${ROOT} .cms-dot-live { width: 6px; height: 6px; border-radius: 50%; background: ${C.ok}; flex: 0 0 auto; }
 #${ROOT} .cms-dot-idle { width: 6px; height: 6px; border-radius: 50%; background: ${C.muted}; opacity: 0.55; flex: 0 0 auto; }
 @container cms (inline-size >= 560px) {
@@ -634,16 +694,17 @@ window.__ModuleLoader__.load({
 #${ROOT} .cms-allowlist-scroll { max-block-size: 240px; overflow-y: auto; display: grid; gap: 6px; padding-inline-end: 2px; }
 #${ROOT} .cms-model-group { display: grid; gap: 2px; }
 #${ROOT} .cms-model-group + .cms-model-group { margin-top: 4px; padding-top: 8px; border-top: 0.5px solid ${C.borderSoft}; }
-#${ROOT} .cms-model-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; min-inline-size: 0; padding: 5px 6px; border-radius: ${C.radiusMd}; cursor: pointer; }
-#${ROOT} .cms-model-checkbox { inline-size: 14px; block-size: 14px; margin: 0; accent-color: ${C.brand}; cursor: pointer; }
+#${ROOT} .cms-model-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; min-inline-size: 0; padding: 5px 8px; border-radius: ${C.radiusMd}; border: 0.5px solid transparent; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease; }
+#${ROOT} .cms-model-row[data-checked='true'] { background: color-mix(in srgb, ${C.accent} 8%, transparent); border-color: color-mix(in srgb, ${C.accent} 26%, transparent); }
+#${ROOT} .cms-model-checkbox { inline-size: 14px; block-size: 14px; margin: 0; accent-color: ${C.accent}; cursor: pointer; }
 #${ROOT} .cms-model-meta { display: grid; gap: 1px; min-inline-size: 0; }
 #${ROOT} .cms-model-name { font-size: ${type.body}; color: ${C.text}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #${ROOT} .cms-model-route { font-size: ${type.meta}; color: ${C.muted}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #${ROOT} .cms-switch { box-sizing: border-box; position: relative; flex: 0 0 auto; width: 34px; height: 19px; padding: 2px; border: 0; border-radius: 999px; background: ${C.border}; cursor: pointer; transition: background-color 120ms ease; }
-#${ROOT} .cms-switch[aria-checked='true'] { background: ${C.brand}; }
+#${ROOT} .cms-switch[aria-checked='true'] { background: ${C.accent}; }
 #${ROOT} .cms-switch:disabled { cursor: not-allowed; opacity: 0.45; }
 #${ROOT} .cms-switch-thumb { display: block; width: 15px; height: 15px; border-radius: 50%; background: ${C.switchThumb}; transition: transform 120ms ease; }
-#${ROOT} .cms-switch[aria-checked='true'] .cms-switch-thumb { transform: translateX(15px); background: ${C.onPrimary}; }
+#${ROOT} .cms-switch[aria-checked='true'] .cms-switch-thumb { transform: translateX(15px); background: ${C.onColor}; }
 @container cms (inline-size >= 560px) {
   #${ROOT} .cms-card { grid-template-columns: minmax(150px, 1fr) minmax(0, 2.25fr); column-gap: 20px; }
   #${ROOT} .cms-versions { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -669,58 +730,149 @@ window.__ModuleLoader__.load({
     const QUICK_CSS = `
 .cms-q-trigger {
   display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 240px;
-  height: 28px; padding: 0 8px; border: 0; border-radius: ${C.radiusSm};
+  height: 28px; padding: 0 9px; border: 0.5px solid ${C.borderSoft}; border-radius: 7px;
   background: transparent; color: ${C.secondary}; font: inherit; font-size: 13px;
   line-height: 20px; font-weight: 400; cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-.cms-q-trigger[aria-expanded='true'] { background: ${C.hoverBg}; color: ${C.text}; }
-.cms-q-trigger[data-team='true'] { color: ${C.brand}; font-weight: 500; }
-.cms-q-trigger[data-team='true'][aria-expanded='true'] { color: ${C.brand}; }
+.cms-q-trigger[aria-expanded='true'] { background: ${C.hoverBg}; border-color: ${C.border}; color: ${C.text}; }
+.cms-q-trigger[data-team='true'] { border-color: ${C.border}; color: ${C.text}; font-weight: 500; }
+.cms-q-trigger[data-team='true'][aria-expanded='true'] { background: ${C.hoverBg}; border-color: ${C.borderControl}; color: ${C.text}; }
 .cms-q-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cms-q-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: ${C.ok}; }
+.cms-q-dot-idle { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: ${C.muted}; opacity: 0.45; }
 .cms-q-pop {
   position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow: hidden;
-  padding: 12px; color: ${C.text}; background: ${C.surface};
-  border: 0.5px solid ${C.border}; border-radius: ${C.radiusLg};
-  box-shadow: var(--dsw-elevation-soft); font-size: 13px; line-height: 1.45;
-  pointer-events: auto;
+  padding: 0; color: ${C.text}; background: ${C.surface};
+  border: 1px solid ${C.border}; border-radius: 12px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.14);
+  font-size: 13px; line-height: 1.45; pointer-events: auto;
 }
-.cms-q-pop .cms-q-shell { display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 0; }
-.cms-q-pop .cms-q-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; gap: 10px; padding-right: 2px; }
-.cms-q-pop .cms-q-stack { display: grid; gap: 10px; }
-.cms-q-pop .cms-q-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 0.5px solid ${C.borderSoft}; }
+.cms-q-pop .cms-q-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.cms-q-pop .cms-q-top {
+  flex: 0 0 auto; display: grid; gap: 8px; padding: 10px 12px 9px;
+  background: ${C.surfaceAlt}; border-bottom: 0.5px solid ${C.borderSoft};
+}
+.cms-q-pop .cms-q-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .cms-q-pop .cms-q-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; margin: 0; color: ${C.text}; }
-.cms-q-pop .cms-q-foot { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 0.5px solid ${C.borderSoft}; }
+.cms-q-pop .cms-q-iconbtn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; border: 0.5px solid transparent; border-radius: ${C.radiusSm};
+  background: transparent; color: ${C.secondary}; cursor: pointer;
+}
+.cms-q-pop .cms-q-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 10px;
+}
+.cms-q-pop .cms-q-stack { display: grid; gap: 10px; align-content: start; }
+.cms-q-pop .cms-q-foot {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 12px; background: ${C.surfaceAlt}; border-top: 0.5px solid ${C.borderSoft};
+}
+.cms-q-pop .cms-q-tabs {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 2px;
+  border-radius: 8px; background: color-mix(in srgb, ${C.text} 6%, transparent);
+  border: 0.5px solid ${C.borderSoft};
+}
+.cms-q-pop .cms-q-tab {
+  border: 0.5px solid transparent; border-radius: 6px; height: 26px; padding: 0 8px;
+  background: transparent; color: ${C.muted}; font: inherit; font-size: 12px; font-weight: 500;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.cms-q-pop .cms-q-tab[aria-selected='true'] {
+  background: ${C.surface}; color: ${C.text}; border-color: ${C.border};
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+.cms-q-pop .cms-q-badge {
+  font-size: 10px; line-height: 15px; padding: 0 5px; border-radius: 999px;
+  background: color-mix(in srgb, ${C.accent} 18%, transparent); color: ${C.accent}; font-weight: 600;
+}
+.cms-q-pop .cms-q-card {
+  background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft};
+  border-radius: 9px; overflow: hidden;
+}
+.cms-q-pop .cms-q-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; border-bottom: 0.5px solid ${C.borderSoft};
+  font-size: 11px; font-weight: 600; color: ${C.secondary};
+}
+.cms-q-pop .cms-q-card-title { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.cms-q-pop .cms-q-item { padding: 8px 10px; display: grid; gap: 5px; }
+.cms-q-pop .cms-q-item + .cms-q-item { border-top: 0.5px solid ${C.borderSoft}; }
 .cms-q-pop .cms-q-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.cms-q-pop .cms-q-field-label {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11.5px; font-weight: 500; color: ${C.secondary};
+}
 .cms-q-pop .cms-q-switch { box-sizing: border-box; position: relative; flex: 0 0 auto; width: 32px; height: 18px; padding: 2px; border: 0; border-radius: 999px; background: ${C.border}; cursor: pointer; transition: background-color 120ms ease; }
-.cms-q-pop .cms-q-switch[aria-checked='true'] { background: ${C.brand}; }
+.cms-q-pop .cms-q-switch[aria-checked='true'] { background: ${C.accent}; }
 .cms-q-pop .cms-q-switch:disabled { cursor: not-allowed; opacity: 0.45; }
 .cms-q-pop .cms-q-thumb { display: block; width: 14px; height: 14px; border-radius: 50%; background: ${C.switchThumb}; transition: transform 120ms ease; }
-.cms-q-pop .cms-q-switch[aria-checked='true'] .cms-q-thumb { transform: translateX(14px); background: ${C.onPrimary}; }
-.cms-q-pop .cms-q-link { border: 0; padding: 2px 4px; border-radius: ${C.radiusSm}; background: transparent; color: ${C.secondary}; font: inherit; font-size: 12px; cursor: pointer; }
-.cms-q-pop .cms-q-select { width: 100%; min-width: 0; box-sizing: border-box; height: 30px; padding: 0 8px; border: 0.5px solid ${C.borderControl}; border-radius: ${C.radiusMd}; background: ${C.controlBg}; color: ${C.text}; font: inherit; font-size: 12px; text-overflow: ellipsis; color-scheme: inherit; }
+.cms-q-pop .cms-q-switch[aria-checked='true'] .cms-q-thumb { transform: translateX(14px); background: ${C.onColor}; }
+.cms-q-pop .cms-q-link {
+  border: 0; padding: 3px 6px; border-radius: ${C.radiusSm}; background: transparent;
+  color: ${C.secondary}; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.cms-q-pop .cms-q-select {
+  width: 100%; min-width: 0; box-sizing: border-box; height: 30px; padding: 0 8px;
+  border: 0.5px solid ${C.borderControl}; border-radius: 7px; background: ${C.surface};
+  color: ${C.text}; font: inherit; font-size: 12px; text-overflow: ellipsis; color-scheme: inherit;
+}
 .cms-q-pop .cms-q-select optgroup { background-color: ${C.surface}; color: ${C.secondary}; font-weight: 600; font-style: normal; }
 .cms-q-pop .cms-q-select option { background-color: ${C.surface}; color: ${C.text}; }
-.cms-q-pop .cms-q-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; padding: 0 9px; border: 0.5px solid ${C.border}; border-radius: ${C.radiusSm}; background: transparent; color: ${C.text}; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.cms-q-pop .cms-q-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; padding: 0 9px; border: 0.5px solid ${C.border}; border-radius: ${C.radiusSm}; background: ${C.surface}; color: ${C.text}; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
 .cms-q-pop .cms-q-btn-primary { background: ${C.primary}; color: ${C.onPrimary}; border-color: transparent; }
-.cms-q-pop .cms-q-tabs { flex: 0 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 2px; border-radius: ${C.radiusMd}; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; }
-.cms-q-pop .cms-q-tab { border: 0; border-radius: ${C.radiusSm}; height: 24px; padding: 0 8px; background: transparent; color: ${C.secondary}; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
-.cms-q-pop .cms-q-tab[aria-selected='true'] { background: ${C.surface}; color: ${C.text}; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
-.cms-q-pop .cms-q-badge { font-size: 10px; padding: 0 5px; border-radius: 999px; background: ${C.surfaceAlt}; color: ${C.brand}; font-weight: 600; }
-.cms-q-pop .cms-q-bar { display: flex; height: 5px; border-radius: 999px; overflow: hidden; background: ${C.surfaceAlt}; }
+.cms-q-pop .cms-q-kpis {
+  display: grid; grid-template-columns: 1fr 1fr;
+  border-bottom: 0.5px solid ${C.borderSoft};
+}
+.cms-q-pop .cms-q-kpi { padding: 8px 10px; display: grid; gap: 2px; min-width: 0; }
+.cms-q-pop .cms-q-kpi + .cms-q-kpi { border-left: 0.5px solid ${C.borderSoft}; }
+.cms-q-pop .cms-q-kpi-label { font-size: 10.5px; color: ${C.muted}; font-weight: 500; }
+.cms-q-pop .cms-q-kpi-val { font-size: 17px; line-height: 1.2; font-weight: 650; color: ${C.text}; font-variant-numeric: tabular-nums; }
+.cms-q-pop .cms-q-kpi-val-brand { color: ${C.accent}; }
+.cms-q-pop .cms-q-kpi-sub { font-size: 10.5px; color: ${C.muted}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cms-q-pop .cms-q-bar-wrap { padding: 8px 10px; display: grid; gap: 5px; }
+.cms-q-pop .cms-q-bar { display: flex; height: 6px; border-radius: 999px; overflow: hidden; background: ${C.surface}; border: 0.5px solid ${C.borderSoft}; }
 .cms-q-pop .cms-q-bar-root { background: ${C.borderControl}; }
-.cms-q-pop .cms-q-bar-child { background: ${C.brand}; }
-.cms-q-pop .cms-q-uitem { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 6px; border-radius: ${C.radiusSm}; background: ${C.surfaceAlt}; font-size: 11px; }
-.cms-q-pop .cms-q-uname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: ${C.text}; }
-.cms-q-pop .cms-q-umeta { flex: 0 0 auto; color: ${C.muted}; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 5px; }
-.cms-q-pop .cms-q-scroll { display: grid; gap: 4px; }
+.cms-q-pop .cms-q-bar-child { background: ${C.accent}; }
+.cms-q-pop .cms-q-legend { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: ${C.muted}; font-variant-numeric: tabular-nums; }
+.cms-q-pop .cms-q-leg-item { display: inline-flex; align-items: center; gap: 4px; }
+.cms-q-pop .cms-q-swatch { width: 6px; height: 6px; border-radius: 2px; flex: 0 0 auto; }
+.cms-q-pop .cms-q-urow {
+  padding: 7px 10px; display: grid; gap: 4px;
+}
+.cms-q-pop .cms-q-urow + .cms-q-urow { border-top: 0.5px solid ${C.borderSoft}; }
+.cms-q-pop .cms-q-urow-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.cms-q-pop .cms-q-uleft { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 auto; }
+.cms-q-pop .cms-q-uname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; color: ${C.text}; }
+.cms-q-pop .cms-q-umeta { flex: 0 0 auto; font-size: 11px; color: ${C.muted}; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 6px; }
+.cms-q-pop .cms-q-utok { color: ${C.text}; font-weight: 500; }
+.cms-q-pop .cms-q-tag {
+  font-size: 10px; line-height: 15px; padding: 0 5px; border-radius: 4px;
+  background: ${C.surface}; border: 0.5px solid ${C.borderSoft}; color: ${C.secondary};
+  max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto;
+}
+.cms-q-pop .cms-q-tag-brand { color: ${C.violet}; border-color: color-mix(in srgb, ${C.violet} 48%, transparent); background: color-mix(in srgb, ${C.violet} 12%, ${C.surface}); }
+.cms-q-pop .cms-q-tag-warn { color: ${C.warn}; border-color: color-mix(in srgb, ${C.warn} 48%, transparent); background: color-mix(in srgb, ${C.warn} 12%, ${C.surface}); }
+.cms-q-pop .cms-q-tag-err { color: ${C.error}; border-color: color-mix(in srgb, ${C.error} 48%, transparent); background: color-mix(in srgb, ${C.error} 10%, ${C.surface}); }
+.cms-q-pop .cms-q-sharebar { height: 2.5px; border-radius: 999px; background: ${C.surface}; overflow: hidden; }
+.cms-q-pop .cms-q-sharefill { height: 100%; border-radius: 999px; opacity: 0.85; }
+.cms-q-pop .cms-q-card-review { border-color: color-mix(in srgb, ${C.warn} 30%, ${C.borderSoft}); }
+.cms-q-pop .cms-q-card-review .cms-q-card-head { background: color-mix(in srgb, ${C.warn} 8%, transparent); }
+.cms-q-pop .cms-q-empty {
+  padding: 18px 12px; text-align: center; font-size: 12px; color: ${C.muted};
+  background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; border-radius: 9px;
+}
 .cms-q-pop :is(button, select):focus-visible, .cms-q-trigger:focus-visible { outline: 2px solid ${C.focus}; outline-offset: 2px; }
 @media (hover: hover) {
-  .cms-q-trigger:hover:not(:disabled),
+  .cms-q-trigger:hover:not(:disabled) { background: ${C.hoverBg}; border-color: ${C.border}; color: ${C.text}; }
   .cms-q-pop .cms-q-link:hover:not(:disabled),
+  .cms-q-pop .cms-q-iconbtn:hover:not(:disabled),
   .cms-q-pop .cms-q-btn:hover:not(:disabled),
   .cms-q-pop .cms-q-select:hover:not(:disabled) { background: ${C.hoverBg}; color: ${C.text}; }
-  .cms-q-trigger[data-team='true']:hover:not(:disabled) { background: ${C.hoverBg}; color: ${C.brand}; }
+  .cms-q-trigger[data-team='true']:hover:not(:disabled) { background: ${C.hoverBg}; border-color: ${C.borderControl}; color: ${C.text}; }
   .cms-q-pop .cms-q-btn-primary:hover:not(:disabled) { background: ${C.primaryHover}; color: ${C.onPrimary}; }
 }
 `
@@ -732,8 +884,15 @@ window.__ModuleLoader__.load({
 .cms-detail-scope .cms-card { padding: 14px 16px; }
 .cms-detail-scope .cms-card + .cms-card { border-block-start: 0.5px solid ${C.borderSoft}; }
 .cms-detail-scope .cms-card-header { display: grid; gap: 3px; align-content: start; min-inline-size: 0; }
-.cms-detail-scope .cms-card-title { display: flex; align-items: center; gap: 6px; }
-.cms-detail-scope .cms-card-title svg { color: ${C.muted}; }
+.cms-detail-scope .cms-card-title { display: flex; align-items: center; gap: 8px; }
+.cms-detail-scope .cms-card-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: 24px; height: 24px; border-radius: 6px;
+  color: var(--cms-ic, ${C.muted});
+  background: color-mix(in srgb, var(--cms-ic, ${C.muted}) 13%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--cms-ic, ${C.muted}) 28%, transparent);
+}
+.cms-detail-scope .cms-card-icon svg { color: inherit; }
 .cms-detail-scope .cms-versions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .cms-detail-scope .cms-versions > div { min-inline-size: 0; }
 .cms-detail-scope .cms-about-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 8px 14px; margin: 0; }
@@ -750,6 +909,17 @@ window.__ModuleLoader__.load({
     // One consistent line-icon set: 1.75 stroke, currentColor, round caps/joins, no fills.
     const ICONS = {
       model: ['M12 3l7 4v10l-7 4-7-4V7z', 'M12 12l7-4', 'M12 12v9', 'M12 12L5 8'],
+      cpu: ['M9 7h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z', 'M10 10h4v4h-4z', 'M9 4v3', 'M15 4v3', 'M9 17v3', 'M15 17v3', 'M4 9h3', 'M4 15h3', 'M17 9h3', 'M17 15h3'],
+      checklist: ['M4 7.5l1.8 1.8L9 6', 'M12 7.5h8', 'M4 13.5l1.8 1.8L9 12', 'M12 13.5h8', 'M4 19h4', 'M12 19h8'],
+      shieldCheck: ['M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z', 'M9 12.2l2 2 4-4'],
+      gauge: ['M4.9 17.5a8.5 8.5 0 1 1 14.2 0', 'M12 14l3.8-4.2', 'M12 14h.01', 'M6 19h12'],
+      sparkles: ['M12 3l1.8 4.8L18.5 9.5l-4.7 1.7L12 16l-1.8-4.8L5.5 9.5l4.7-1.7L12 3z', 'M19 15l.7 1.9L21.5 17.6l-1.8.7L19 20.2l-.7-1.9-1.8-.7 1.8-.7L19 15z'],
+      bell: ['M18 8a6 6 0 0 0-12 0c0 6-2 8-2 8h16s-2-2-2-8', 'M10 19a2 2 0 0 0 4 0'],
+      bolt: ['M13 3L5.5 13.5H12L11 21l7.5-10.5H12L13 3z'],
+      chart: ['M4 20h16', 'M7 16v-5', 'M12 16V7', 'M17 16v-8'],
+      layers: ['M12 3l8 4.5-8 4.5-8-4.5L12 3z', 'M4 12l8 4.5 8-4.5', 'M4 16.5L12 21l8-4.5'],
+      eye: ['M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z', 'M12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5z'],
+      branch: ['M6 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4z', 'M6 16a2 2 0 1 0 0 4 2 2 0 1 0 0-4z', 'M18 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4z', 'M6 8v8', 'M6 8c0 3 3 4 10 4'],
       session: ['M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H8l-4 4z'],
       sliders: ['M4 21v-7', 'M4 10V3', 'M12 21v-9', 'M12 8V3', 'M20 21v-5', 'M20 12V3', 'M2 14h4', 'M10 8h4', 'M18 16h4'],
       shield: ['M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z'],
@@ -799,11 +969,11 @@ window.__ModuleLoader__.load({
     function LiveNote({ text, ...props }) {
       return h(Note, { ...props, announce: true }, text)
     }
-    function Card({ title, titleId, hint, icon, headingLevel = 'h3', children }) {
+    function Card({ title, titleId, hint, icon, accent, headingLevel = 'h3', children }) {
       return h('section', { className: 'cms-card cms-stack' },
         h('header', { className: 'cms-card-header' },
           h('div', { className: 'cms-card-title' },
-            icon ? h(Icon, { name: icon, size: 15 }) : null,
+            icon ? h('span', { className: 'cms-card-icon', style: accent ? { '--cms-ic': accent } : undefined }, h(Icon, { name: icon, size: 13 })) : null,
             h(headingLevel, { id: titleId, style: S.heading }, title)),
           hint ? h('p', { style: S.hint }, hint) : null),
         h('div', { className: 'cms-stack' }, children))
@@ -1096,7 +1266,7 @@ window.__ModuleLoader__.load({
       })()
       const outcomeError = isApplySettled(outcome) && outcome.application !== 'applied' && outcome.application !== 'restart-required'
 
-      return h(Card, { title: t('updateTitle'), hint: t('updateHint'), icon: 'download', headingLevel: 'h3' },
+      return h(Card, { title: t('updateTitle'), hint: t('updateHint'), icon: 'download', accent: C.chartBlue, headingLevel: 'h3' },
         h('div', { className: 'cms-stack', 'aria-busy': installing ? 'true' : undefined },
           h('dl', { style: S.versionBlock, className: 'cms-versions' },
             h(VersionRow, { label: t('updateCurrentVersion') },
@@ -1263,7 +1433,7 @@ window.__ModuleLoader__.load({
         }
       }
       const changeRoute = route => { editor.change(Object.assign({}, value, { defaultProvider: route.provider, defaultModel: route.model })) }
-      return h(Card, { title: t('globalTitle'), titleId, hint: t('globalHint'), icon: 'model', headingLevel: 'h3' },
+      return h(Card, { title: t('globalTitle'), titleId, hint: t('globalHint'), icon: 'cpu', accent: C.accent, headingLevel: 'h3' },
         missing ? h(Note, { icon: 'info' }, t('nativeUnavailable')) : null,
         !missing && snap.status === 'ready'
           ? h('p', { style: S.effective }, t('effective'), h('strong', { className: 'cms-saved' }, activeText))
@@ -1311,7 +1481,7 @@ window.__ModuleLoader__.load({
       const toggleRoute = route => {
         editor.change({ ...value, allowedModels: toggleAllowedRoute(value.allowedModels, route) })
       }
-      return h(Card, { title: t('allowlistTitle'), titleId, hint: t('allowlistHint'), icon: 'shield', headingLevel: 'h3' },
+      return h(Card, { title: t('allowlistTitle'), titleId, hint: t('allowlistHint'), icon: 'checklist', accent: C.violet, headingLevel: 'h3' },
         missing ? h(Note, { icon: 'info' }, t('nativeUnavailable')) : null,
         h('form', { className: 'cms-stack', 'aria-labelledby': titleId, onSubmit: e => { e.preventDefault(); submit() }, noValidate: true },
           h(Toggle, { label: t('allowlistToggle'), hint: value.enabled ? undefined : t('allowlistOff'), checked: value.enabled, disabled: blocked,
@@ -1330,8 +1500,9 @@ window.__ModuleLoader__.load({
                       (group.models || []).map(model => {
                         const route = { provider: group.id, model: model.id }
                         const key = routeKey(route)
-                        return h('label', { key, className: 'cms-model-row', style: blocked ? S.disabled : undefined },
-                          h('input', { type: 'checkbox', className: 'cms-model-checkbox', checked: selectedKeys.has(key), disabled: blocked,
+                        const checked = selectedKeys.has(key)
+                        return h('label', { key, className: 'cms-model-row', 'data-checked': checked ? 'true' : 'false', style: blocked ? S.disabled : undefined },
+                          h('input', { type: 'checkbox', className: 'cms-model-checkbox', checked, disabled: blocked,
                             onChange: () => toggleRoute(route) }),
                           h('span', { className: 'cms-model-meta' },
                             h('span', { className: 'cms-model-name' }, model.name || model.id),
@@ -1342,7 +1513,7 @@ window.__ModuleLoader__.load({
                       h('div', { style: S.providerHeading }, t('allowlistUnavailableGroup')),
                       unavailableSaved.map(route => {
                         const key = routeKey(route)
-                        return h('label', { key, className: 'cms-model-row', style: blocked ? S.disabled : undefined },
+                        return h('label', { key, className: 'cms-model-row', 'data-checked': 'true', style: blocked ? S.disabled : undefined },
                           h('input', { type: 'checkbox', className: 'cms-model-checkbox', checked: true, disabled: blocked,
                             onChange: () => toggleRoute(route) }),
                           h('span', { className: 'cms-model-meta' },
@@ -1374,7 +1545,7 @@ window.__ModuleLoader__.load({
           if (ops && ops.length) void editor.save(ops)
         }
       }
-      return h(Card, { title: t('limitsTitle'), titleId, hint: t('limitsHint'), icon: 'sliders', headingLevel: 'h3' },
+      return h(Card, { title: t('limitsTitle'), titleId, hint: t('limitsHint'), icon: 'gauge', accent: C.chartBlue, headingLevel: 'h3' },
         missing ? h(Note, { icon: 'info' }, t('limitsUnavailable')) : null,
         h('form', { className: 'cms-stack', 'aria-labelledby': titleId, onSubmit: e => { e.preventDefault(); submit() }, noValidate: true },
           h('div', { className: 'cms-limits-grid' },
@@ -1501,7 +1672,7 @@ window.__ModuleLoader__.load({
       const titleCounts = new Map()
       for (const row of rows) titleCounts.set(row.title, (titleCounts.get(row.title) || 0) + 1)
 
-      return h(Card, { title: t('sessionTeamTitle'), titleId, hint: t('sessionTeamHint'), icon: 'session', headingLevel: 'h3' },
+      return h(Card, { title: t('sessionTeamTitle'), titleId, hint: t('sessionTeamHint'), icon: 'session', accent: C.accent, headingLevel: 'h3' },
         sessionsLoading ? h(Note, { icon: 'info' }, t('sessionLoading')) : null,
         !sessionsLoading && !rows.length ? h(Note, { icon: 'info' }, t('noSession')) : null,
         rows.length ? h('div', { className: 'cms-stack' },
@@ -1512,9 +1683,9 @@ window.__ModuleLoader__.load({
               return h(Option, { key: row.id, value: row.id }, row.current ? t('current') + ' · ' + title : title)
             })),
           activeId ? h('div', { style: S.row },
-            h('span', { style: S.effective },
+            h('span', { style: { ...S.effective, display: 'inline-flex', alignItems: 'center', gap: '6px' } },
               t('sessionTeamState'),
-              h('strong', { className: 'cms-saved' },
+              h('span', { className: teamEnabled === true ? 'cms-pill cms-pill-ok' : 'cms-pill' },
                 teamEnabled === null ? t('sessionTeamLoading') : t(teamEnabled ? 'sessionTeamOn' : 'sessionTeamOff'))),
             !confirmDisable
               ? h(Button, { primary: teamEnabled === false, disabled: pending || teamEnabled === null, onClick: requestToggle },
@@ -1579,7 +1750,7 @@ window.__ModuleLoader__.load({
           if (controller.signal.aborted) return
           if (data?.ok) {
             setState({ phase: 'ready', sessionId, data, error: '' })
-            if (data.offload?.runningCount > 0 || data.root?.running) {
+            if (data.offload?.runningCount > 0 || data.root?.running || data.autoReview?.runningCount > 0) {
               timer = setTimeout(() => { void load() }, 3500)
             }
           } else {
@@ -1618,9 +1789,12 @@ window.__ModuleLoader__.load({
 
       const childShare = data?.offload?.totalShare ?? 0
       const rootShare = data?.totals?.all?.totalTokens > 0 ? Math.max(0, 100 - childShare) : 0
-      const hasData = !!data && (data.totals.all.totalTokens > 0 || data.children.length > 0)
+      const autoReview = data?.autoReview
+      const hasAutoReview = (autoReview?.calls || 0) > 0
+      const hasData = !!data && (data.totals.all.totalTokens > 0 || data.children.length > 0 || hasAutoReview)
+      const modelColors = buildModelColorMap(data)
 
-      return h(Card, { title: t('usageCardTitle'), titleId, hint: t('usageCardHint'), icon: 'sliders', headingLevel: 'h3' },
+      return h(Card, { title: t('usageCardTitle'), titleId, hint: t('usageCardHint'), icon: 'chart', accent: C.accent, headingLevel: 'h3' },
         sessionsLoading ? h(Note, { icon: 'info' }, t('sessionLoading')) : null,
         !sessionsLoading && !rows.length ? h(Note, { icon: 'info' }, t('noSession')) : null,
         rows.length ? h('div', { className: 'cms-stack' },
@@ -1648,10 +1822,10 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'cms-kpi-val' }, formatTokensCompact(data.totals.all.effectiveTokens))),
               h('div', { className: 'cms-kpi', title: data.offload.effectiveShare !== null ? t('usageEffectiveShare').replace('{share}', String(data.offload.effectiveShare)) : '' },
                 h('span', { className: 'cms-kpi-label' }, t('usageMetricOffload')),
-                h('span', { className: 'cms-kpi-val' }, data.offload.totalShare !== null ? data.offload.totalShare + '%' : '—')),
+                h('span', { className: 'cms-kpi-val', style: data.offload.totalShare !== null ? { color: C.accent } : undefined }, data.offload.totalShare !== null ? data.offload.totalShare + '%' : '—')),
               h('div', { className: 'cms-kpi' },
                 h('span', { className: 'cms-kpi-label' }, t('usageMetricChildren')),
-                h('span', { className: 'cms-kpi-val' }, String(data.offload.childCount)))),
+                h('span', { className: 'cms-kpi-val', style: data.offload.childCount > 0 ? { color: C.ok } : undefined }, String(data.offload.childCount)))),
 
             data.totals.all.totalTokens > 0 ? h('div', { className: 'cms-stack-sm' },
               h('div', { className: 'cms-bar', 'aria-hidden': true },
@@ -1664,30 +1838,77 @@ window.__ModuleLoader__.load({
                   : t('usageNoChildren')))) : null,
 
             data.byModel.length > 0 ? h('div', { className: 'cms-stack-sm' },
-              h('div', { style: S.providerHeading }, t('usageByModel')),
+              h('div', { style: { ...S.providerHeading, display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+                h('span', { style: { color: C.accent, display: 'inline-flex' } }, h(Icon, { name: 'layers', size: 12 })),
+                h('span', null, t('usageByModel'))),
               h('div', { className: 'cms-usage-list' },
-                data.byModel.map(item =>
-                  h('div', { key: routeKey(item), className: 'cms-usage-row', title: usageBreakdownTitle(t, item.totals) },
+                data.byModel.map(item => {
+                  const color = modelColors.get(routeKey(item))
+                  return h('div', { key: routeKey(item), className: 'cms-usage-row-col', title: usageBreakdownTitle(t, item.totals) },
+                    h('div', { className: 'cms-usage-row-top' },
+                      h('div', { className: 'cms-usage-left' },
+                        h('span', { className: 'cms-swatch', style: { background: color } }),
+                        h('span', { className: 'cms-usage-name' }, item.provider + '/' + item.model)),
+                      h('div', { className: 'cms-usage-right' },
+                        h('span', { style: { color: C.text, fontWeight: 500 } }, formatTokensCompact(item.totals.totalTokens)),
+                        item.share !== null ? h('span', { className: 'cms-pill' }, item.share + '%') : null)),
+                    item.share !== null ? h('div', { className: 'cms-sharebar', 'aria-hidden': true },
+                      h('div', { className: 'cms-sharefill', style: { width: Math.max(2, item.share) + '%', background: color } })) : null)
+                }))) : null,
+
+            hasAutoReview ? h('div', { className: 'cms-stack-sm' },
+              h('div', { style: { ...S.providerHeading, display: 'inline-flex', alignItems: 'center', gap: '5px', color: C.warn } },
+                h(Icon, { name: 'eye', size: 12 }),
+                h('span', null, t('usageAutoReview'))),
+              h('div', { className: 'cms-usage-list' },
+                h('div', { className: 'cms-usage-row', style: { borderLeft: '2px solid ' + C.warn }, title: usageBreakdownTitle(t, autoReview.totals) },
+                  h('div', { className: 'cms-usage-left' },
+                    h('span', { className: autoReview.runningCount > 0 ? 'cms-dot-live' : 'cms-dot-idle' }),
+                    h('span', { className: 'cms-usage-name' }, t('usageAutoReview')),
+                    h('span', { className: 'cms-pill cms-pill-warn' }, t('usageAutoReviewCalls').replace('{count}', String(autoReview.calls))),
+                    autoReview.failedCount > 0 ? h('span', { className: 'cms-pill', style: { color: C.error, borderColor: C.error } }, t('usageAutoReviewFailed').replace('{count}', String(autoReview.failedCount))) : null,
+                    autoReview.totals.effectiveTokens > 0 ? h('span', { className: 'cms-pill' }, t('usageAutoReviewEffective').replace('{tokens}', formatTokensCompact(autoReview.totals.effectiveTokens))) : null),
+                  h('div', { className: 'cms-usage-right' },
+                    formatDurationCompact(autoReview.durationMs) ? h('span', null, formatDurationCompact(autoReview.durationMs)) : null,
+                    h('span', null, formatTokensCompact(autoReview.totals.totalTokens)))),
+                autoReview.byModel.map(item => {
+                  const cross = data.root.route && !sameRouteIdentity(item, data.root.route)
+                  return h('div', {
+                    key: routeKey(item),
+                    className: 'cms-usage-row',
+                    style: { marginInlineStart: '14px' },
+                    title: item.provider + '/' + item.model + ' · ' + usageBreakdownTitle(t, item.totals),
+                  },
                     h('div', { className: 'cms-usage-left' },
-                      h('span', { className: 'cms-usage-name' }, item.provider + '/' + item.model)),
+                      h('span', { className: item.runningCount > 0 ? 'cms-dot-live' : 'cms-dot-idle' }),
+                      h('span', { className: 'cms-usage-name' }, item.provider + '/' + item.model),
+                      h('span', { className: 'cms-pill cms-pill-warn' }, t('usageAutoReviewCalls').replace('{count}', String(item.calls))),
+                      cross ? h('span', { className: 'cms-pill cms-pill-brand' }, t('usageCrossModel')) : null,
+                      item.failedCount > 0 ? h('span', { className: 'cms-pill', style: { color: C.error, borderColor: C.error } }, t('usageAutoReviewFailed').replace('{count}', String(item.failedCount))) : null),
                     h('div', { className: 'cms-usage-right' },
+                      formatDurationCompact(item.durationMs) ? h('span', null, formatDurationCompact(item.durationMs)) : null,
                       h('span', null, formatTokensCompact(item.totals.totalTokens)),
-                      item.share !== null ? h('span', { className: 'cms-pill' }, item.share + '%') : null))))) : null,
+                      item.share !== null && autoReview.byModel.length > 1 ? h('span', { className: 'cms-pill' }, item.share + '%') : null))
+                })),
+              h('div', { style: { fontSize: type.meta, color: C.muted } }, t('usageAutoReviewHint'))) : null,
 
             h('div', { className: 'cms-stack-sm' },
-              h('div', { style: S.providerHeading }, t('usageMembers')),
+              h('div', { style: { ...S.providerHeading, display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+                h('span', { style: { color: C.ok, display: 'inline-flex' } }, h(Icon, { name: 'branch', size: 12 })),
+                h('span', null, t('usageMembers'))),
               h('div', { className: 'cms-usage-list' },
                 h('div', { className: 'cms-usage-row', title: usageBreakdownTitle(t, data.root.totals) },
                   h('div', { className: 'cms-usage-left' },
                     h('span', { className: data.root.running ? 'cms-dot-live' : 'cms-dot-idle' }),
                     h('span', { className: 'cms-usage-name' }, t('usageRootRole')),
-                    data.root.route ? h('span', { className: 'cms-pill' }, shortModelName(data.root.route)) : null),
+                    data.root.route ? h('span', { className: 'cms-pill', style: modelTagStyle(modelColors.get(routeKey(data.root.route))) }, shortModelName(data.root.route)) : null),
                   h('div', { className: 'cms-usage-right' },
                     formatDurationCompact(data.root.durationMs) ? h('span', null, formatDurationCompact(data.root.durationMs)) : null,
                     h('span', null, formatTokensCompact(data.root.totals.totalTokens)))),
                 data.children.map(child => {
                   const cross = child.route && data.root.route && !sameRouteIdentity(child.route, data.root.route)
                   const name = child.name || child.label || child.id.replace(/^session-/, '').slice(0, 8)
+                  const modelColor = child.route ? modelColors.get(routeKey(child.route)) : undefined
                   const modelText = child.mode === 'external'
                     ? t('usageExternal')
                     : child.failed
@@ -1703,8 +1924,8 @@ window.__ModuleLoader__.load({
                       h('span', { className: child.running ? 'cms-dot-live' : 'cms-dot-idle' }),
                       child.depth > 1 ? h('span', { className: 'cms-pill' }, 'L' + child.depth) : null,
                       h('span', { className: 'cms-usage-name' }, name),
-                      h('span', { className: cross ? 'cms-pill cms-pill-brand' : 'cms-pill' }, modelText),
-                      cross ? h('span', { className: 'cms-pill cms-pill-brand' }, t('usageCrossModel')) : null),
+                      h('span', { className: 'cms-pill', style: modelTagStyle(modelColor) }, modelText),
+                      cross ? h('span', { className: 'cms-pill' }, t('usageCrossModel')) : null),
                     h('div', { className: 'cms-usage-right' },
                       formatDurationCompact(child.durationMs) ? h('span', null, formatDurationCompact(child.durationMs)) : null,
                       h('span', null, child.mode === 'external' || child.failed ? '—' : formatTokensCompact(child.totals.totalTokens))))
@@ -1812,7 +2033,7 @@ window.__ModuleLoader__.load({
 
     function TeamNoticePreference({ t, noticeScope }) {
       const preference = useTeamNoticePreference(noticeScope, t)
-      return h(Card, { title: t('teamNoticePreference'), hint: t('teamNoticePreferenceHint'), icon: 'info' },
+      return h(Card, { title: t('teamNoticePreference'), hint: t('teamNoticePreferenceHint'), icon: 'bell', accent: C.warn },
         h(Toggle, { label: t('teamNoticeToggle'), checked: !preference.muted, disabled: !preference.writable || preference.saving,
           onChange: enabled => { void preference.setMuted(!enabled) } }),
         h(LiveNote, { error: true, text: preference.error }))
@@ -1841,7 +2062,7 @@ window.__ModuleLoader__.load({
           lock.current = false; setSaving(false)
         }
       }
-      return h(Card, { title: t('quickPreferenceTitle'), hint: t('quickPreferenceHint'), icon: 'model' },
+      return h(Card, { title: t('quickPreferenceTitle'), hint: t('quickPreferenceHint'), icon: 'bolt', accent: C.violet },
         h(Toggle, { label: t('quickPreferenceToggle'), checked: enabled, disabled: !writable || saving,
           onChange: next => { void toggle(next) } }),
         h(LiveNote, { error: true, text: error }))
@@ -1914,7 +2135,7 @@ window.__ModuleLoader__.load({
       const measure = useCallback(() => {
         const rect = triggerRef.current?.getBoundingClientRect?.()
         if (!rect) return
-        setPos(popoverPosition(rect, { width: window.innerWidth, height: window.innerHeight }, 320, 380))
+        setPos(popoverPosition(rect, { width: window.innerWidth, height: window.innerHeight }, 344, 416))
       }, [])
 
       useEffect(() => {
@@ -2059,6 +2280,7 @@ window.__ModuleLoader__.load({
         ? t('quickAutoReviewSubagent') + ' (' + summary.shortModel + ')'
         : t('quickAutoReviewSubagent')
       const chipText = t(summary.teamEnabled ? 'quickChipTeamPrefix' : 'quickChipPrefix') + (summary.configured ? summary.shortModel : t('quickChipParent'))
+      const usageModelColors = buildModelColorMap(usage.data)
       const tooltipParts = [
         t('quickChipTooltip'),
         summary.configured ? summary.fullRoute : t('parent'),
@@ -2086,7 +2308,7 @@ window.__ModuleLoader__.load({
             else { measure(); setFeedback({ ok: '', error: '' }); setOpen(true) }
           },
         },
-          h(Icon, { name: 'model', size: 14 }),
+          h(PanelIcon, { size: 14 }),
           summary.teamEnabled ? h('span', { className: 'cms-q-dot', 'aria-hidden': true }) : null,
           h('span', { className: 'cms-q-label' }, chipText)),
         open ? h('section', {
@@ -2098,145 +2320,214 @@ window.__ModuleLoader__.load({
           style: pos ? { width: pos.width + 'px', height: pos.height + 'px', right: pos.right + 'px', bottom: pos.bottom + 'px' } : { visibility: 'hidden' },
         },
           h('div', { className: 'cms-q-shell' },
-            h('div', { className: 'cms-q-head' },
-              h('h2', { id: titleId, className: 'cms-q-title' },
-                h(Icon, { name: 'model', size: 14 }),
-                h('span', null, t('panelTitle'))),
-              h('button', { type: 'button', className: 'cms-q-link',
-                disabled: tab === 'settings' ? catalog.loading : usage.phase === 'loading',
-                title: t(tab === 'settings' ? 'quickRefreshCatalog' : 'refreshAction'),
-                'aria-label': t(tab === 'settings' ? 'quickRefreshCatalog' : 'refreshAction'),
-                onClick: () => { if (tab === 'settings') void loadCatalog(); else setUsageRefresh(k => k + 1) } },
-                h(Icon, { name: 'refresh', size: 13 }))),
+            h('div', { className: 'cms-q-top' },
+              h('div', { className: 'cms-q-head' },
+                h('h2', { id: titleId, className: 'cms-q-title' },
+                  h('span', { style: { color: C.accent, display: 'inline-flex' } }, h(PanelIcon, { size: 15 })),
+                  h('span', null, t('panelTitle'))),
+                h('button', { type: 'button', className: 'cms-q-iconbtn',
+                  disabled: tab === 'settings' ? catalog.loading : usage.phase === 'loading',
+                  title: t(tab === 'settings' ? 'quickRefreshCatalog' : 'refreshAction'),
+                  'aria-label': t(tab === 'settings' ? 'quickRefreshCatalog' : 'refreshAction'),
+                  onClick: () => { if (tab === 'settings') void loadCatalog(); else setUsageRefresh(k => k + 1) } },
+                  h(Icon, { name: 'refresh', size: 13 }))),
 
-            h('div', { className: 'cms-q-tabs', role: 'tablist' },
-              h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'settings' ? 'true' : 'false',
-                className: 'cms-q-tab', onClick: () => setTab('settings') }, t('quickTabSettings')),
-              h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'usage' ? 'true' : 'false',
-                className: 'cms-q-tab', onClick: () => setTab('usage') },
-                h('span', null, t('quickTabUsage')),
-                catalogCount > 0 ? h('span', { className: 'cms-q-badge' }, String(catalogCount)) : null)),
+              h('div', { className: 'cms-q-tabs', role: 'tablist' },
+                h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'settings' ? 'true' : 'false',
+                  className: 'cms-q-tab', onClick: () => setTab('settings') }, t('quickTabSettings')),
+                h('button', { type: 'button', role: 'tab', 'aria-selected': tab === 'usage' ? 'true' : 'false',
+                  className: 'cms-q-tab', onClick: () => setTab('usage') },
+                  h('span', null, t('quickTabUsage')),
+                  catalogCount > 0 ? h('span', { className: 'cms-q-badge' }, String(catalogCount)) : null))),
 
             h('div', { className: 'cms-q-body' },
-              tab === 'settings' ? h(React.Fragment, null,
-              h('div', { style: { display: 'grid', gap: '5px' } },
-                h('label', { htmlFor: selectId, style: { fontSize: '12px', fontWeight: 500, color: C.text } }, t('quickDefaultModel')),
-                h('select', {
-                  id: selectId,
-                  className: 'cms-q-select',
-                  value: selectedRouteKey,
-                  disabled: !nativeWritable || saving,
-                  onChange: e => selectDefaultModel(e.target.value),
-                },
-                  h(Option, { value: '' }, t('quickDefaultParentOption')),
-                  selectedRouteKey && !knownInCatalog ? h(Option, { value: selectedRouteKey }, summary.fullRoute) : null,
-                  catalog.groups.map(g => h(OptGroup, { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
-                    h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
-                      (m.name || m.id) + ' · ' + g.id + '/' + m.id))))),
-                catalog.loading ? h('span', { style: { fontSize: '11px', color: C.muted } }, t('modelsLoading')) : null),
+              tab === 'settings' ? h('div', { className: 'cms-q-stack' },
+                h('div', { className: 'cms-q-card' },
+                  h('div', { className: 'cms-q-card-head' },
+                    h('span', { className: 'cms-q-card-title' }, t('quickGroupModels'))),
+                  h('div', { className: 'cms-q-item' },
+                    h('label', { htmlFor: selectId, className: 'cms-q-field-label' },
+                      h('span', { style: { color: C.accent, display: 'inline-flex' } }, h(Icon, { name: 'cpu', size: 12 })),
+                      h('span', null, t('quickDefaultModel'))),
+                    h('select', {
+                      id: selectId,
+                      className: 'cms-q-select',
+                      value: selectedRouteKey,
+                      disabled: !nativeWritable || saving,
+                      onChange: e => selectDefaultModel(e.target.value),
+                    },
+                      h(Option, { value: '' }, t('quickDefaultParentOption')),
+                      selectedRouteKey && !knownInCatalog ? h(Option, { value: selectedRouteKey }, summary.fullRoute) : null,
+                      catalog.groups.map(g => h(OptGroup, { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
+                        h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
+                          (m.name || m.id) + ' · ' + g.id + '/' + m.id))))),
+                    catalog.loading ? h('span', { style: { fontSize: '11px', color: C.muted } }, t('modelsLoading')) : null),
+                  h('div', { className: 'cms-q-item' },
+                    h('label', { htmlFor: reviewSelectId, className: 'cms-q-field-label' },
+                      h('span', { style: { color: C.warn, display: 'inline-flex' } }, h(Icon, { name: 'shieldCheck', size: 12 })),
+                      h('span', null, t('quickAutoReviewModel'))),
+                    h('select', {
+                      id: reviewSelectId,
+                      className: 'cms-q-select',
+                      value: selectedReviewKey,
+                      disabled: !pluginWritable || saving,
+                      onChange: e => { void selectAutoReview(e.target.value) },
+                    },
+                      h(Option, { value: '' }, t('quickAutoReviewSession')),
+                      h(Option, { value: '__subagent__' }, reviewSubagentLabel),
+                      selectedReviewKey && selectedReviewKey !== '__subagent__' && !reviewCustomInCatalog
+                        ? h(Option, { value: selectedReviewKey }, review.autoReviewProvider + '/' + review.autoReviewModel) : null,
+                      catalog.groups.map(g => h(OptGroup, { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
+                        h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
+                          (m.name || m.id) + ' · ' + g.id + '/' + m.id))))))),
 
-              h('div', { style: { display: 'grid', gap: '5px' } },
-                h('label', { htmlFor: reviewSelectId, style: { fontSize: '12px', fontWeight: 500, color: C.text } }, t('quickAutoReviewModel')),
-                h('select', {
-                  id: reviewSelectId,
-                  className: 'cms-q-select',
-                  value: selectedReviewKey,
-                  disabled: !pluginWritable || saving,
-                  onChange: e => { void selectAutoReview(e.target.value) },
-                },
-                  h(Option, { value: '' }, t('quickAutoReviewSession')),
-                  h(Option, { value: '__subagent__' }, reviewSubagentLabel),
-                  selectedReviewKey && selectedReviewKey !== '__subagent__' && !reviewCustomInCatalog
-                    ? h(Option, { value: selectedReviewKey }, review.autoReviewProvider + '/' + review.autoReviewModel) : null,
-                  catalog.groups.map(g => h(OptGroup, { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
-                    h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
-                      (m.name || m.id) + ' · ' + g.id + '/' + m.id)))))),
+                h('div', { className: 'cms-q-card' },
+                  h('div', { className: 'cms-q-card-head' },
+                    h('span', { className: 'cms-q-card-title' }, t('quickGroupControls'))),
+                  h('div', { className: 'cms-q-item' },
+                    h('div', { className: 'cms-q-row' },
+                      h('span', { className: 'cms-q-field-label', style: { color: C.text, fontSize: '12px' } },
+                        h('span', { style: { color: C.violet, display: 'inline-flex' } }, h(Icon, { name: 'checklist', size: 12 })),
+                        h('span', null, t('quickAllowSelection'))),
+                      h('button', {
+                        type: 'button', role: 'switch',
+                        'aria-checked': allow.enabled ? 'true' : 'false',
+                        'aria-label': t('quickAllowSelection'),
+                        className: 'cms-q-switch',
+                        disabled: !nativeWritable || saving || (!allow.enabled && allow.allowedModels.length === 0),
+                        onClick: toggleAllowSelection,
+                      }, h('span', { className: 'cms-q-thumb' }))),
+                    !allow.enabled && allow.allowedModels.length === 0
+                      ? h('span', { style: { fontSize: '11px', color: C.muted } }, t('quickAllowNeedModels')) : null),
+                  canToggleTeam ? h('div', { className: 'cms-q-item' },
+                    h('div', { className: 'cms-q-row' },
+                      h('span', { className: 'cms-q-field-label', style: { color: C.text, fontSize: '12px' } },
+                        h('span', { style: { color: C.ok, display: 'inline-flex' } }, h(Icon, { name: 'users', size: 12 })),
+                        h('span', null, t('quickSessionTeam'))),
+                      h('button', {
+                        type: 'button', role: 'switch',
+                        'aria-checked': teamEnabled ? 'true' : 'false',
+                        'aria-label': t('quickSessionTeam'),
+                        className: 'cms-q-switch',
+                        disabled: saving,
+                        onClick: requestTeamToggle,
+                      }, h('span', { className: 'cms-q-thumb' }))),
+                    confirmDisable ? h('div', { style: { border: '0.5px solid ' + C.border, borderRadius: C.radiusMd, padding: '8px', background: C.surface, display: 'grid', gap: '6px' } },
+                      h('p', { style: { margin: 0, fontSize: '11px', color: C.text } }, t('sessionTeamConfirmDisable')),
+                      h('div', { style: { display: 'flex', gap: '6px' } },
+                        h('button', { type: 'button', className: 'cms-q-btn cms-q-btn-primary', disabled: saving,
+                          onClick: () => { void applyTeamToggle(false) } }, t('sessionTeamConfirmAction')),
+                        h('button', { type: 'button', className: 'cms-q-btn', disabled: saving,
+                          onClick: () => setConfirmDisable(false) }, t('updateCancelConfirm')))) : null) : null),
 
-              h('div', { style: { display: 'grid', gap: '3px' } },
-                h('div', { className: 'cms-q-row' },
-                  h('span', { style: { fontSize: '12px', color: C.text } }, t('quickAllowSelection')),
-                  h('button', {
-                    type: 'button', role: 'switch',
-                    'aria-checked': allow.enabled ? 'true' : 'false',
-                    'aria-label': t('quickAllowSelection'),
-                    className: 'cms-q-switch',
-                    disabled: !nativeWritable || saving || (!allow.enabled && allow.allowedModels.length === 0),
-                    onClick: toggleAllowSelection,
-                  }, h('span', { className: 'cms-q-thumb' }))),
-                !allow.enabled && allow.allowedModels.length === 0
-                  ? h('span', { style: { fontSize: '11px', color: C.muted } }, t('quickAllowNeedModels')) : null),
+                feedback.error ? h('div', { role: 'status', style: { fontSize: '11.5px', color: C.error, padding: '0 2px' } }, feedback.error) : null,
+                feedback.ok ? h('div', { role: 'status', style: { fontSize: '11.5px', color: C.ok, padding: '0 2px' } }, feedback.ok) : null,
+              ) : h('div', { className: 'cms-q-stack' },
+                usage.phase === 'loading' && !usage.data ? h('div', { className: 'cms-q-empty' }, t('usageLoading')) : null,
+                usage.phase === 'error' && !usage.data ? h('div', { className: 'cms-q-empty', style: { color: C.error } }, t('usageError') + (usage.error ? ' (' + usage.error + ')' : '')) : null,
+                usage.data && usage.data.totals.all.totalTokens === 0 && usage.data.children.length === 0 && (usage.data.autoReview?.calls || 0) === 0
+                  ? h('div', { className: 'cms-q-empty' }, t('usageEmpty')) : null,
+                usage.data && (usage.data.totals.all.totalTokens > 0 || usage.data.children.length > 0 || (usage.data.autoReview?.calls || 0) > 0) ? h(React.Fragment, null,
+                  (usage.data.totals.all.totalTokens > 0 || usage.data.children.length > 0) ? h('div', { className: 'cms-q-card' },
+                    h('div', { className: 'cms-q-kpis' },
+                      h('div', { className: 'cms-q-kpi', title: usageBreakdownTitle(t, usage.data.totals.all) },
+                        h('span', { className: 'cms-q-kpi-label' }, t('usageMetricTotal')),
+                        h('span', { className: 'cms-q-kpi-val' }, formatTokensCompact(usage.data.totals.all.totalTokens)),
+                        h('span', { className: 'cms-q-kpi-sub' }, t('usageAutoReviewEffective').replace('{tokens}', formatTokensCompact(usage.data.totals.all.effectiveTokens)))),
+                      h('div', { className: 'cms-q-kpi', title: usage.data.offload.effectiveShare !== null ? t('usageEffectiveShare').replace('{share}', String(usage.data.offload.effectiveShare)) : '' },
+                        h('span', { className: 'cms-q-kpi-label' }, t('usageMetricOffload')),
+                        h('span', { className: usage.data.offload.totalShare !== null ? 'cms-q-kpi-val cms-q-kpi-val-brand' : 'cms-q-kpi-val' },
+                          usage.data.offload.totalShare !== null ? usage.data.offload.totalShare + '%' : '—'),
+                        h('span', { className: 'cms-q-kpi-sub' },
+                          usage.data.offload.effectiveShare !== null
+                            ? t('usageEffectiveShare').replace('{share}', String(usage.data.offload.effectiveShare))
+                            : t('usageNoChildren')))),
+                    usage.data.totals.all.totalTokens > 0 ? h('div', { className: 'cms-q-bar-wrap' },
+                      h('div', { className: 'cms-q-bar', 'aria-hidden': true },
+                        h('div', { className: 'cms-q-bar-root', style: { width: Math.max(0, 100 - (usage.data.offload.totalShare ?? 0)) + '%' } }),
+                        h('div', { className: 'cms-q-bar-child', style: { width: (usage.data.offload.totalShare ?? 0) + '%' } })),
+                      h('div', { className: 'cms-q-legend' },
+                        h('span', { className: 'cms-q-leg-item' },
+                          h('span', { className: 'cms-q-swatch', style: { background: C.borderControl } }),
+                          h('span', null, t('usageRootRole') + ' ' + formatTokensCompact(usage.data.totals.root.totalTokens))),
+                        h('span', { className: 'cms-q-leg-item' },
+                          h('span', { className: 'cms-q-swatch', style: { background: C.accent } }),
+                          h('span', null, t('usageSubagentRole') + ' ' + formatTokensCompact(usage.data.totals.children.totalTokens))))) : null) : null,
 
-              canToggleTeam ? h('div', { style: { display: 'grid', gap: '6px' } },
-                h('div', { className: 'cms-q-row' },
-                  h('span', { style: { fontSize: '12px', color: C.text } }, t('quickSessionTeam')),
-                  h('button', {
-                    type: 'button', role: 'switch',
-                    'aria-checked': teamEnabled ? 'true' : 'false',
-                    'aria-label': t('quickSessionTeam'),
-                    className: 'cms-q-switch',
-                    disabled: saving,
-                    onClick: requestTeamToggle,
-                  }, h('span', { className: 'cms-q-thumb' }))),
-                confirmDisable ? h('div', { style: { border: '0.5px solid ' + C.border, borderRadius: C.radiusMd, padding: '8px', background: C.surfaceAlt, display: 'grid', gap: '6px' } },
-                  h('p', { style: { margin: 0, fontSize: '11px', color: C.text } }, t('sessionTeamConfirmDisable')),
-                  h('div', { style: { display: 'flex', gap: '6px' } },
-                    h('button', { type: 'button', className: 'cms-q-btn cms-q-btn-primary', disabled: saving,
-                      onClick: () => { void applyTeamToggle(false) } }, t('sessionTeamConfirmAction')),
-                    h('button', { type: 'button', className: 'cms-q-btn', disabled: saving,
-                      onClick: () => setConfirmDisable(false) }, t('updateCancelConfirm')))) : null) : null,
+                  usage.data.byModel.length > 0 ? h('div', { className: 'cms-q-card' },
+                    h('div', { className: 'cms-q-card-head' },
+                      h('span', { className: 'cms-q-card-title' },
+                        h('span', { style: { color: C.accent, display: 'inline-flex' } }, h(Icon, { name: 'layers', size: 12 })),
+                        h('span', null, t('usageByModel'))),
+                      h('span', { className: 'cms-q-tag' }, String(usage.data.byModel.length))),
+                    usage.data.byModel.map(item => {
+                      const color = usageModelColors.get(routeKey(item))
+                      return h('div', { key: routeKey(item), className: 'cms-q-urow', title: item.provider + '/' + item.model + ' · ' + usageBreakdownTitle(t, item.totals) },
+                        h('div', { className: 'cms-q-urow-main' },
+                          h('span', { className: 'cms-q-uleft' },
+                            h('span', { className: 'cms-q-swatch', style: { background: color } }),
+                            h('span', { className: 'cms-q-uname' }, shortModelName(item))),
+                          h('span', { className: 'cms-q-umeta' },
+                            h('span', { className: 'cms-q-utok' }, formatTokensCompact(item.totals.totalTokens)),
+                            item.share !== null ? h('span', { className: 'cms-q-tag' }, item.share + '%') : null)),
+                        item.share !== null ? h('div', { className: 'cms-q-sharebar', 'aria-hidden': true },
+                          h('div', { className: 'cms-q-sharefill', style: { width: Math.max(2, item.share) + '%', background: color } })) : null)
+                    })) : null,
 
-              feedback.error ? h('div', { role: 'status', style: { fontSize: '11px', color: C.error } }, feedback.error) : null,
-              feedback.ok ? h('div', { role: 'status', style: { fontSize: '11px', color: C.ok } }, feedback.ok) : null,
-            ) : h('div', { className: 'cms-q-stack' },
-              usage.phase === 'loading' && !usage.data ? h('span', { style: { fontSize: '12px', color: C.muted } }, t('usageLoading')) : null,
-              usage.phase === 'error' && !usage.data ? h('span', { style: { fontSize: '12px', color: C.error } }, t('usageError') + (usage.error ? ' (' + usage.error + ')' : '')) : null,
-              usage.data && usage.data.totals.all.totalTokens === 0 && usage.data.children.length === 0
-                ? h('span', { style: { fontSize: '12px', color: C.muted } }, t('usageEmpty')) : null,
-              usage.data && (usage.data.totals.all.totalTokens > 0 || usage.data.children.length > 0) ? h(React.Fragment, null,
-                h('div', { style: { display: 'grid', gap: '4px' } },
-                  h('div', { className: 'cms-q-row', style: { fontSize: '12px' } },
-                    h('strong', { style: { fontWeight: 600, color: C.text } },
-                      usage.data.offload.totalShare !== null
-                        ? t('usageOffloadLine').replace('{share}', String(usage.data.offload.totalShare))
-                        : t('usageNoChildren')),
-                    h('span', { style: { fontSize: '11px', color: C.muted, fontVariantNumeric: 'tabular-nums' } },
-                      formatTokensCompact(usage.data.totals.all.totalTokens))),
-                  usage.data.totals.all.totalTokens > 0 ? h('div', { className: 'cms-q-bar', 'aria-hidden': true },
-                    h('div', { className: 'cms-q-bar-root', style: { width: Math.max(0, 100 - (usage.data.offload.totalShare ?? 0)) + '%' } }),
-                    h('div', { className: 'cms-q-bar-child', style: { width: (usage.data.offload.totalShare ?? 0) + '%' } })) : null,
-                  usage.data.offload.effectiveShare !== null
-                    ? h('span', { style: { fontSize: '11px', color: C.muted } },
-                      t('usageEffectiveShare').replace('{share}', String(usage.data.offload.effectiveShare))) : null),
+                  (usage.data.autoReview?.calls || 0) > 0 ? h('div', { className: 'cms-q-card cms-q-card-review' },
+                    h('div', { className: 'cms-q-card-head', title: usageBreakdownTitle(t, usage.data.autoReview.totals) },
+                      h('span', { className: 'cms-q-card-title' },
+                        h('span', { style: { color: C.warn, display: 'inline-flex' } }, h(Icon, { name: 'eye', size: 12 })),
+                        usage.data.autoReview.runningCount > 0 ? h('span', { className: 'cms-q-dot' }) : null,
+                        h('span', { style: { color: C.warn } }, t('usageAutoReview')),
+                        h('span', { className: 'cms-q-tag cms-q-tag-warn' }, t('usageAutoReviewCalls').replace('{count}', String(usage.data.autoReview.calls))),
+                        usage.data.autoReview.failedCount > 0 ? h('span', { className: 'cms-q-tag cms-q-tag-err' }, t('usageAutoReviewFailed').replace('{count}', String(usage.data.autoReview.failedCount))) : null),
+                      h('span', { className: 'cms-q-utok', style: { fontSize: '11.5px', fontVariantNumeric: 'tabular-nums' } },
+                        formatTokensCompact(usage.data.autoReview.totals.totalTokens))),
+                    usage.data.autoReview.byModel.map(item =>
+                      h('div', { key: routeKey(item), className: 'cms-q-urow', title: item.provider + '/' + item.model + ' · ' + usageBreakdownTitle(t, item.totals) },
+                        h('div', { className: 'cms-q-urow-main' },
+                          h('span', { className: 'cms-q-uleft' },
+                            item.runningCount > 0 ? h('span', { className: 'cms-q-dot' }) : h('span', { className: 'cms-q-dot-idle' }),
+                            h('span', { className: 'cms-q-uname' }, shortModelName(item)),
+                            h('span', { className: 'cms-q-tag cms-q-tag-warn' }, t('usageAutoReviewCalls').replace('{count}', String(item.calls)))),
+                          h('span', { className: 'cms-q-umeta' },
+                            formatDurationCompact(item.durationMs) ? h('span', null, formatDurationCompact(item.durationMs)) : null,
+                            h('span', { className: 'cms-q-utok' }, formatTokensCompact(item.totals.totalTokens))))))) : null,
 
-                usage.data.byModel.length > 0 ? h('div', { style: { display: 'grid', gap: '4px' } },
-                  h('span', { style: { fontSize: '11px', color: C.muted, fontWeight: 500 } }, t('usageByModel')),
-                  usage.data.byModel.map(item =>
-                    h('div', { key: routeKey(item), className: 'cms-q-uitem', title: item.provider + '/' + item.model + ' · ' + usageBreakdownTitle(t, item.totals) },
-                      h('span', { className: 'cms-q-uname' }, shortModelName(item)),
-                      h('span', { className: 'cms-q-umeta' },
-                        h('span', null, formatTokensCompact(item.totals.totalTokens)),
-                        item.share !== null ? h('span', null, item.share + '%') : null)))) : null,
-
-                h('div', { style: { display: 'grid', gap: '4px' } },
-                  h('span', { style: { fontSize: '11px', color: C.muted, fontWeight: 500 } }, t('usageMembers')),
-                  h('div', { className: 'cms-q-scroll' },
-                    h('div', { className: 'cms-q-uitem', title: usageBreakdownTitle(t, usage.data.root.totals) },
-                      h('span', { className: 'cms-q-uname' }, t('usageRootRole') + (usage.data.root.route ? ' · ' + shortModelName(usage.data.root.route) : '')),
-                      h('span', { className: 'cms-q-umeta' }, formatTokensCompact(usage.data.root.totals.totalTokens))),
+                  (usage.data.totals.all.totalTokens > 0 || usage.data.children.length > 0) ? h('div', { className: 'cms-q-card' },
+                    h('div', { className: 'cms-q-card-head' },
+                      h('span', { className: 'cms-q-card-title' },
+                        h('span', { style: { color: C.ok, display: 'inline-flex' } }, h(Icon, { name: 'branch', size: 12 })),
+                        h('span', null, t('usageMembers'))),
+                      h('span', { className: 'cms-q-tag' }, String(1 + usage.data.children.length))),
+                    h('div', { className: 'cms-q-urow', title: usageBreakdownTitle(t, usage.data.root.totals) },
+                      h('div', { className: 'cms-q-urow-main' },
+                        h('span', { className: 'cms-q-uleft' },
+                          h('span', { className: usage.data.root.running ? 'cms-q-dot' : 'cms-q-dot-idle' }),
+                          h('span', { className: 'cms-q-uname' }, t('usageRootRole')),
+                          usage.data.root.route ? h('span', { className: 'cms-q-tag', style: modelTagStyle(usageModelColors.get(routeKey(usage.data.root.route))) }, shortModelName(usage.data.root.route)) : null),
+                        h('span', { className: 'cms-q-umeta' },
+                          formatDurationCompact(usage.data.root.durationMs) ? h('span', null, formatDurationCompact(usage.data.root.durationMs)) : null,
+                          h('span', { className: 'cms-q-utok' }, formatTokensCompact(usage.data.root.totals.totalTokens))))),
                     usage.data.children.map(child => {
                       const label = child.name || child.label || child.id.replace(/^session-/, '').slice(0, 8)
+                      const modelColor = child.route ? usageModelColors.get(routeKey(child.route)) : undefined
                       const modelName = child.mode === 'external' ? t('usageExternal')
                         : child.failed ? t('usageReadFailed')
                         : child.route ? shortModelName(child.route) : t('teamNoticeWaiting')
-                      return h('div', { key: child.id, className: 'cms-q-uitem', title: (child.route ? child.route.provider + '/' + child.route.model + ' · ' : '') + usageBreakdownTitle(t, child.totals) },
-                        h('span', { className: 'cms-q-uname' },
-                          (child.depth > 1 ? 'L' + child.depth + ' ' : '') + label + ' · ' + modelName),
-                        h('span', { className: 'cms-q-umeta' },
-                          child.running ? h('span', { className: 'cms-q-dot' }) : null,
-                          formatDurationCompact(child.durationMs) ? h('span', null, formatDurationCompact(child.durationMs)) : null,
-                          h('span', null, child.mode === 'external' || child.failed ? '—' : formatTokensCompact(child.totals.totalTokens))))
-                    }))),
-              ) : null)),
+                      return h('div', { key: child.id, className: 'cms-q-urow', title: (child.route ? child.route.provider + '/' + child.route.model + ' · ' : '') + usageBreakdownTitle(t, child.totals) },
+                        h('div', { className: 'cms-q-urow-main' },
+                          h('span', { className: 'cms-q-uleft' },
+                            h('span', { className: child.running ? 'cms-q-dot' : 'cms-q-dot-idle' }),
+                            child.depth > 1 ? h('span', { className: 'cms-q-tag' }, 'L' + child.depth) : null,
+                            h('span', { className: 'cms-q-uname' }, label),
+                            h('span', { className: 'cms-q-tag', style: modelTagStyle(modelColor) }, modelName)),
+                          h('span', { className: 'cms-q-umeta' },
+                            formatDurationCompact(child.durationMs) ? h('span', null, formatDurationCompact(child.durationMs)) : null,
+                            h('span', { className: 'cms-q-utok' }, child.mode === 'external' || child.failed ? '—' : formatTokensCompact(child.totals.totalTokens)))))
+                    })) : null,
+                ) : null)),
 
             h('div', { className: 'cms-q-foot' },
               h('span', { style: { fontSize: '11px', color: C.muted } },
@@ -2462,7 +2753,7 @@ window.__ModuleLoader__.load({
       const changeRoute = route => {
         editor.change({ ...value, autoReviewProvider: route.provider, autoReviewModel: route.model })
       }
-      return h(Card, { title: t('autoReviewCardTitle'), titleId, hint: t('autoReviewCardHint'), icon: 'shield', headingLevel: 'h3' },
+      return h(Card, { title: t('autoReviewCardTitle'), titleId, hint: t('autoReviewCardHint'), icon: 'shieldCheck', accent: C.warn, headingLevel: 'h3' },
         missing ? h(Note, { icon: 'info' }, t('unavailable')) : null,
         !missing && snap.status === 'ready'
           ? h('p', { style: S.effective }, t('effective'), h('strong', { className: 'cms-saved' }, activeText))
@@ -2486,7 +2777,7 @@ window.__ModuleLoader__.load({
     function ForceSection({ scope, snap, t, blocked, setBusy }) {
       const titleId = useId()
       const editor = useEditor(scope, snap, value => value.forceAgentTeams === true, setBusy, t)
-      return h(Card, { title: t('forceTitle'), titleId, hint: t('forceHint'), icon: 'users', headingLevel: 'h3' },
+      return h(Card, { title: t('forceTitle'), titleId, hint: t('forceHint'), icon: 'sparkles', accent: C.ok, headingLevel: 'h3' },
         h('form', { className: 'cms-stack', 'aria-labelledby': titleId, onSubmit: e => { e.preventDefault(); if (blocked) return; void editor.save([{ op: 'set', path: ['forceAgentTeams'], value: editor.value }]) } },
           h(Toggle, { label: t('forceLabel'), checked: editor.value, disabled: blocked, onChange: editor.change }),
           h(EditorFooter, { editor, t, disabled: blocked }),
@@ -2608,7 +2899,9 @@ window.__ModuleLoader__.load({
                 h('span', null, t('backToSession')))) : null,
             h('header', { style: S.header },
               h('div', { style: S.headerText },
-                h('h1', { style: S.title }, t('panelTitle')),
+                h('div', { className: 'cms-hero-row' },
+                  h('span', { className: 'cms-hero-icon' }, h(PanelIcon, { size: 18 })),
+                  h('h1', { style: { ...S.title, margin: 0 } }, t('panelTitle'))),
                 h('p', { style: S.sub }, t('intro'))),
               h('button', { type: 'button', title: t('refresh'), 'aria-label': t('refresh'),
                 className: 'cms-btn',
@@ -2661,7 +2954,7 @@ window.__ModuleLoader__.load({
         h('style', null, DETAIL_CSS),
         h('h2', { style: S.groupTitle }, t('detailAboutSection')),
         h('div', { style: S.card },
-          h(Card, { title: t('detailAboutTitle'), hint: t('detailAboutHint'), icon: 'info', headingLevel: 'h3' },
+          h(Card, { title: t('detailAboutTitle'), hint: t('detailAboutHint'), icon: 'info', accent: C.accent, headingLevel: 'h3' },
             h('div', { className: 'cms-stack' },
               h('dl', { className: 'cms-about-grid' },
                 h(VersionRow, { label: t('detailAboutPackage') }, h('code', { style: S.code }, BUNDLE_ID)),

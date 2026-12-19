@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import * as host from '../index.js'
@@ -15,7 +16,7 @@ const nativeSubagent = await installed('@deepseek-ai/dsh-tool-subagent')
 
 // Real Cordis, ToolsService, native tool registry, scope hierarchy, and official
 // DSH 0.3 `dsh-tool-subagent`. Verifies zero tool wrapping + native defaultModel.
-async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled = false } = {}) {
+async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled = false, withWebServer = false } = {}) {
   const rootCtx = new Context()
   let ctx = rootCtx
   const live = []
@@ -49,6 +50,8 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
     getContextOrder: () => 120,
   })
   const llmStreams = []
+  const routes = new Map()
+  let nextStreamFactory = null
   const llmService = {
     listProviders: () => [{ id: 'gpt', name: 'GPT' }, { id: 'ds', name: 'DS' }],
     listModels: async provider => provider === 'ds' ? [{ id: 'A' }, { id: 'B' }] : [{ id: 'parent' }],
@@ -56,11 +59,21 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
     stream(options) {
       return rootCtx.waterfall(llmService, 'llm/stream', options, () => {
         llmStreams.push(options)
+        if (nextStreamFactory) return nextStreamFactory(options)
         return (async function* () { yield { type: 'finish', reason: { kind: 'stop' } } })()
       })
     },
   }
   ctx.provide('llm', llmService)
+  if (withWebServer) {
+    ctx.provide('webServer', {
+      getOrigin: () => 'http://127.0.0.1:4242',
+      register(entry) {
+        routes.set(entry.path, entry)
+        return () => routes.delete(entry.path)
+      },
+    })
+  }
   ctx.provide('agents', { list: () => [...live], get: id => live.find(agent => agent.id === id) })
   if (teamsAvailable) {
     ctx.provide('agentTeams', {
@@ -153,6 +166,7 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
         header: { id, agentPreset: presetId, ...(origin ? { origin } : {}) },
         firstLiveSeq: 0,
         snapshotEvents: () => [],
+        ownEvents: () => [],
       },
       model: { current: () => ({ provider: 'gpt', model: 'parent' }) },
     }
@@ -173,7 +187,7 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
     return definition.execute({ description: 'test worker', prompt: 'work', ...args }, { agent: target, signal: new AbortController().signal })
   }
 
-  return { rootCtx, ctx, config, nativeState, limitsState, existing, original, owner, fork, agent, roots, activations, preflights, teamChanges, promptContexts, llmStreams, run }
+  return { rootCtx, ctx, config, nativeState, limitsState, existing, original, owner, fork, agent, roots, activations, preflights, teamChanges, promptContexts, llmStreams, routes, setStreamFactory: fn => { nextStreamFactory = fn }, run }
 }
 
 test('companion never wraps native subagent and delegates defaultModel directly to DSH native settings', async t => {
@@ -535,4 +549,72 @@ test('llm/stream routes purpose=auto-review according to autoReviewMode without 
   await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
   assert.equal(f.llmStreams.at(-1).provider, 'gpt')
   assert.equal(f.llmStreams.at(-1).model, 'parent')
+})
+
+test('llm/stream taps auto-review usage once per call across session and routed modes and exposes it on /usage', async t => {
+  const f = await fixture({ withWebServer: true })
+  t.after(() => f.rootCtx.fiber.dispose())
+  const drain = async iter => { for await (const _ of iter) {} }
+
+  f.setStreamFactory(options => (async function* () {
+    if (options.model === 'B') {
+      yield { type: 'usage', usage: { inputTokens: 300, cacheReadTokens: 100, outputTokens: 40 } }
+      throw new Error('review transport failure')
+    }
+    yield { type: 'usage', usage: { inputTokens: 500, cacheReadTokens: 200, cacheWriteTokens: 50, outputTokens: 60 } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })())
+
+  // 1. Session-mode auto-review (no rewrite) is tracked once.
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
+
+  // 2. Rewritten subagent-mode auto-review (`ds/A`) is tracked ONCE (not double-counted on re-entry).
+  f.config.autoReviewMode = 'subagent'
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
+
+  // 3. Rewritten custom-mode auto-review (`ds/B`) that throws still records partial usage + failedCount.
+  f.config.autoReviewMode = 'custom'
+  f.config.autoReviewProvider = 'ds'
+  f.config.autoReviewModel = 'B'
+  await assert.rejects(
+    drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] }))),
+    /review transport failure/,
+  )
+
+  // 4. Ordinary main turn (no purpose) is ignored by the auto-review tracker.
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', sessionId: 'existing', messages: [] })))
+
+  // 5. An auto-review stream returned but never iterated must not leak a stuck runningCount entry.
+  f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] }))
+
+  const usageRoute = f.routes.get('/model-delegation/usage')
+  assert.ok(usageRoute, 'usage route should be registered')
+  let status = 0
+  let body = null
+  const req = new EventEmitter()
+  Object.assign(req, { method: 'GET', url: '/model-delegation/usage?sessionId=existing', headers: { host: '127.0.0.1:4242' } })
+  const res = new EventEmitter()
+  Object.assign(res, {
+    writeHead(code) { status = code },
+    end(text) { body = JSON.parse(text) },
+  })
+  await usageRoute.handler(req, res, { principal: { kind: 'owner' } })
+
+  assert.equal(status, 200)
+  assert.equal(body.ok, true)
+  assert.equal(body.autoReview.calls, 3)
+  assert.equal(body.autoReview.runningCount, 0)
+  assert.equal(body.autoReview.failedCount, 1)
+  // Two successful calls (500+200+50+60 = 810 each) + one failed call (300+100+40 = 440) = 2060 total.
+  assert.equal(body.autoReview.totals.totalTokens, 2060)
+  assert.equal(body.autoReview.totals.effectiveTokens, 1560)
+  assert.equal(body.autoReview.byModel.length, 3)
+  const byKey = new Map(body.autoReview.byModel.map(row => [`${row.provider}/${row.model}`, row]))
+  assert.equal(byKey.get('gpt/parent').calls, 1)
+  assert.equal(byKey.get('gpt/parent').totals.totalTokens, 810)
+  assert.equal(byKey.get('ds/A').calls, 1)
+  assert.equal(byKey.get('ds/A').totals.totalTokens, 810)
+  assert.equal(byKey.get('ds/B').calls, 1)
+  assert.equal(byKey.get('ds/B').failedCount, 1)
+  assert.equal(byKey.get('ds/B').totals.totalTokens, 440)
 })

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readTeamModels, recordedModel, recordedModelFromEvents, registerStatusRoute, summarizeSessionEvents, readDelegationUsage } from '../status-web.js'
+import { readTeamModels, recordedModel, recordedModelFromEvents, registerStatusRoute, summarizeSessionEvents, readDelegationUsage, createAutoReviewTracker } from '../status-web.js'
 
 const model = (provider, id) => ({ provider, model: id })
 const request = config => ({ type: 'request/header', data: { header: { config } } })
@@ -249,4 +249,66 @@ test('summary trusts DSH 0.3 WebServer-resolved owner peer regardless of host/or
   const denied = await call('POST', { principal: { kind: 'remote' } })
   assert.equal(denied.status, 403)
   assert.equal(denied.body.error, 'owner-required')
+})
+
+test('createAutoReviewTracker tracks live, completed, failed calls and aggregates across a session tree', async () => {
+  const tracker = createAutoReviewTracker({ maxSessions: 2 })
+  const finish1 = tracker.begin('root', model('ds', 'review-fast'), 1000)
+  const mid = tracker.summarize(['root'], { now: 2500 })
+  assert.equal(mid.calls, 1)
+  assert.equal(mid.runningCount, 1)
+  assert.equal(mid.durationMs, 1500)
+  assert.equal(mid.byModel[0].model, 'review-fast')
+
+  finish1({ usage: { inputTokens: 800, cacheReadTokens: 200, cacheWriteTokens: 100, outputTokens: 50 }, ok: true, now: 3000 })
+  // Second finish call is idempotent and must not double-count.
+  finish1({ usage: { inputTokens: 9999, outputTokens: 9999 }, ok: false, now: 9999 })
+
+  const finish2 = tracker.begin('child-1', model('ds', 'review-fast'), 4000)
+  finish2({ usage: { inputTokens: 400, outputTokens: 40 }, ok: true, now: 5000 })
+
+  const finish3 = tracker.begin('child-1', model('gpt', 'fallback'), 6000)
+  finish3({ usage: null, ok: false, now: 6500 })
+
+  const rootEvents = [
+    request(model('gpt', 'main')),
+    { type: 'assistant/message', data: { turn: 1, step: 1, usage: { inputTokens: 1000, outputTokens: 500 } } },
+    member('child-1', 'continuable'),
+  ]
+  const childEvents = [
+    request(model('ds', 'worker')),
+    { type: 'assistant/message', data: { turn: 1, step: 1, usage: { inputTokens: 500, outputTokens: 500 } } },
+  ]
+  const agents = new Map([
+    ['root', { session: session(rootEvents), model: { current: () => model('gpt', 'main') } }],
+    ['child-1', { session: session(childEvents, 'subagent') }],
+  ])
+  const ctx = { agents, get: () => undefined }
+  const usage = await readDelegationUsage(ctx, 'root', new AbortController().signal, { now: 7000, autoReviewTracker: tracker })
+
+  // Main + subagent offload totals stay untouched by autoReview.
+  assert.equal(usage.totals.all.totalTokens, 2500)
+  assert.equal(usage.offload.totalShare, 40)
+
+  // Auto review aggregates root + child-1 across models.
+  assert.equal(usage.autoReview.calls, 3)
+  assert.equal(usage.autoReview.runningCount, 0)
+  assert.equal(usage.autoReview.failedCount, 1)
+  assert.equal(usage.autoReview.durationMs, 3500)
+  assert.equal(usage.autoReview.totals.totalTokens, 1590)
+  assert.equal(usage.autoReview.totals.effectiveTokens, 1390)
+  assert.equal(usage.autoReview.byModel.length, 2)
+  assert.equal(usage.autoReview.byModel[0].model, 'review-fast')
+  assert.equal(usage.autoReview.byModel[0].calls, 2)
+  assert.equal(usage.autoReview.byModel[0].totals.totalTokens, 1590)
+  assert.equal(usage.autoReview.byModel[1].model, 'fallback')
+  assert.equal(usage.autoReview.byModel[1].failedCount, 1)
+
+  // LRU eviction caps stored sessions at maxSessions=2.
+  tracker.begin('third', model('ds', 'review-fast'), 8000)({ usage: { inputTokens: 10, outputTokens: 5 }, ok: true, now: 8100 })
+  assert.equal(tracker.summarize(['root']).calls, 0)
+  assert.equal(tracker.summarize(['third']).calls, 1)
+
+  tracker.clear()
+  assert.equal(tracker.summarize(['child-1', 'third']).calls, 0)
 })

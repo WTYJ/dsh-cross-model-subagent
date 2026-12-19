@@ -146,6 +146,150 @@ function routeKeyOf(route) {
 }
 
 /**
+ * In-memory aggregator for experimental Auto Review (`purpose: 'auto-review'`)
+ * calls observed on `llm/stream`. DSH intentionally does not persist review
+ * requests in session logs, so tracking them in memory lets the observatory
+ * surface review token usage, call counts, and duration per session tree.
+ */
+export function createAutoReviewTracker({ maxSessions = 200 } = {}) {
+  const sessions = new Map()
+
+  function ensure(sessionId) {
+    let entry = sessions.get(sessionId)
+    if (entry) {
+      // Refresh LRU order.
+      sessions.delete(sessionId)
+      sessions.set(sessionId, entry)
+      return entry
+    }
+    entry = {
+      calls: 0,
+      failedCalls: 0,
+      durationMs: 0,
+      buckets: emptyBuckets(),
+      byModel: new Map(),
+      active: new Set(),
+    }
+    sessions.set(sessionId, entry)
+    if (sessions.size > maxSessions) {
+      const oldest = sessions.keys().next().value
+      if (oldest !== undefined) sessions.delete(oldest)
+    }
+    return entry
+  }
+
+  function begin(sessionId, route, now = Date.now()) {
+    if (!validId(sessionId)) return () => {}
+    const entry = ensure(sessionId)
+    const token = {
+      provider: typeof route?.provider === 'string' ? route.provider : '',
+      model: typeof route?.model === 'string' ? route.model : '',
+      startedAt: typeof now === 'number' && Number.isFinite(now) ? now : Date.now(),
+    }
+    entry.active.add(token)
+    let done = false
+    return ({ usage = null, ok = true, now: endNow = Date.now() } = {}) => {
+      if (done) return
+      done = true
+      entry.active.delete(token)
+      const elapsed = Math.max(0, (typeof endNow === 'number' && Number.isFinite(endNow) ? endNow : Date.now()) - token.startedAt)
+      entry.calls += 1
+      if (!ok) entry.failedCalls += 1
+      entry.durationMs += elapsed
+      const sample = bucketsFromUsage(usage)
+      if (sample) addBuckets(entry.buckets, sample, 1)
+      if (token.provider && token.model) {
+        const key = routeKeyOf(token)
+        let row = entry.byModel.get(key)
+        if (!row) {
+          row = { provider: token.provider, model: token.model, calls: 0, failedCalls: 0, durationMs: 0, buckets: emptyBuckets() }
+          entry.byModel.set(key, row)
+        }
+        row.calls += 1
+        if (!ok) row.failedCalls += 1
+        row.durationMs += elapsed
+        if (sample) addBuckets(row.buckets, sample, 1)
+      }
+    }
+  }
+
+  function summarize(sessionIds, { now = Date.now() } = {}) {
+    let calls = 0
+    let runningCount = 0
+    let failedCount = 0
+    let durationMs = 0
+    const totalBuckets = emptyBuckets()
+    const modelMap = new Map()
+    const seen = new Set()
+
+    for (const id of sessionIds || []) {
+      if (!validId(id) || seen.has(id)) continue
+      seen.add(id)
+      const entry = sessions.get(id)
+      if (!entry) continue
+      calls += entry.calls
+      failedCount += entry.failedCalls
+      durationMs += entry.durationMs
+      addBuckets(totalBuckets, entry.buckets, 1)
+      for (const item of entry.byModel.values()) {
+        const key = routeKeyOf(item)
+        let row = modelMap.get(key)
+        if (!row) {
+          row = { provider: item.provider, model: item.model, calls: 0, runningCount: 0, failedCount: 0, durationMs: 0, buckets: emptyBuckets() }
+          modelMap.set(key, row)
+        }
+        row.calls += item.calls
+        row.failedCount += item.failedCalls
+        row.durationMs += item.durationMs
+        addBuckets(row.buckets, item.buckets, 1)
+      }
+      for (const active of entry.active) {
+        const elapsed = Math.max(0, now - active.startedAt)
+        calls += 1
+        runningCount += 1
+        durationMs += elapsed
+        if (active.provider && active.model) {
+          const key = routeKeyOf(active)
+          let row = modelMap.get(key)
+          if (!row) {
+            row = { provider: active.provider, model: active.model, calls: 0, runningCount: 0, failedCount: 0, durationMs: 0, buckets: emptyBuckets() }
+            modelMap.set(key, row)
+          }
+          row.calls += 1
+          row.runningCount += 1
+          row.durationMs += elapsed
+        }
+      }
+    }
+
+    const totals = finalizeBuckets(totalBuckets)
+    const byModel = [...modelMap.values()]
+      .map(row => {
+        const rowTotals = finalizeBuckets(row.buckets)
+        return {
+          provider: row.provider,
+          model: row.model,
+          calls: row.calls,
+          runningCount: row.runningCount,
+          failedCount: row.failedCount,
+          durationMs: row.durationMs,
+          totals: rowTotals,
+          share: sharePercent(rowTotals.totalTokens, totals.totalTokens),
+        }
+      })
+      .sort((a, b) => (b.totals.totalTokens - a.totals.totalTokens) || (b.calls - a.calls))
+
+    return { calls, runningCount, failedCount, durationMs, totals, byModel }
+  }
+
+  return {
+    begin,
+    summarize,
+    clear: () => sessions.clear(),
+  }
+}
+
+/**
  * Fold one session's own events into model usage buckets, timing, and direct
  * child catalog entries. Mirrors DSH's `tokenUsage` projection deduplication
  * rules (`(turn, step)` replacement + `llm/retry-started`) so totals agree
@@ -294,7 +438,7 @@ function sharePercent(part, whole) {
   return Math.round((part / whole) * 1000) / 10
 }
 
-export async function readDelegationUsage(ctx, sessionId, signal, { now = Date.now() } = {}) {
+export async function readDelegationUsage(ctx, sessionId, signal, { now = Date.now(), autoReviewTracker = null } = {}) {
   if (!validId(sessionId)) return null
   let rootData
   try {
@@ -405,6 +549,10 @@ export async function readDelegationUsage(ctx, sessionId, signal, { now = Date.n
     })
     .sort((a, b) => b.totals.totalTokens - a.totals.totalTokens)
 
+  const autoReview = autoReviewTracker
+    ? autoReviewTracker.summarize(visited, { now })
+    : { calls: 0, runningCount: 0, failedCount: 0, durationMs: 0, totals: finalizeBuckets(emptyBuckets()), byModel: [] }
+
   return {
     sessionId,
     defaultModel: defaultRoute,
@@ -424,6 +572,7 @@ export async function readDelegationUsage(ctx, sessionId, signal, { now = Date.n
       totalShare: sharePercent(childTotals.totalTokens, allTotals.totalTokens),
       effectiveShare: sharePercent(childTotals.effectiveTokens, allTotals.effectiveTokens),
     },
+    autoReview,
     truncated,
   }
 }
@@ -473,6 +622,6 @@ export function registerTeamModelsRoute(ctx) {
   registerSummaryRoute(ctx, TEAM_MODELS_ROUTE, (id, query, signal) => readTeamModels(ctx, id, query.getAll('memberId'), signal))
 }
 
-export function registerUsageRoute(ctx) {
-  registerSummaryRoute(ctx, USAGE_ROUTE, (id, _query, signal) => readDelegationUsage(ctx, id, signal))
+export function registerUsageRoute(ctx, autoReviewTracker = null) {
+  registerSummaryRoute(ctx, USAGE_ROUTE, (id, _query, signal) => readDelegationUsage(ctx, id, signal, { autoReviewTracker }))
 }
