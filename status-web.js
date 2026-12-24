@@ -65,6 +65,7 @@ export function registerStatusRoute(ctx, readStatus) {
       parentRoute: status.parentRoute,
       selection: status.selection,
       nativeDefaultModel: status.nativeDefaultModel ?? null,
+      defaultReasoningEffort: status.defaultReasoningEffort ?? null,
       nativeSettingsAvailable: status.nativeSettingsAvailable === true,
       autoReview: status.autoReview ?? null,
       nativeToolPresent: status.nativeToolPresent,
@@ -165,6 +166,7 @@ export function createAutoReviewTracker({ maxSessions = 200 } = {}) {
     entry = {
       calls: 0,
       failedCalls: 0,
+      fallbackCalls: 0,
       durationMs: 0,
       buckets: emptyBuckets(),
       byModel: new Map(),
@@ -188,13 +190,14 @@ export function createAutoReviewTracker({ maxSessions = 200 } = {}) {
     }
     entry.active.add(token)
     let done = false
-    return ({ usage = null, ok = true, now: endNow = Date.now() } = {}) => {
+    return ({ usage = null, ok = true, fallback = false, now: endNow = Date.now() } = {}) => {
       if (done) return
       done = true
       entry.active.delete(token)
       const elapsed = Math.max(0, (typeof endNow === 'number' && Number.isFinite(endNow) ? endNow : Date.now()) - token.startedAt)
       entry.calls += 1
       if (!ok) entry.failedCalls += 1
+      if (fallback) entry.fallbackCalls += 1
       entry.durationMs += elapsed
       const sample = bucketsFromUsage(usage)
       if (sample) addBuckets(entry.buckets, sample, 1)
@@ -202,11 +205,12 @@ export function createAutoReviewTracker({ maxSessions = 200 } = {}) {
         const key = routeKeyOf(token)
         let row = entry.byModel.get(key)
         if (!row) {
-          row = { provider: token.provider, model: token.model, calls: 0, failedCalls: 0, durationMs: 0, buckets: emptyBuckets() }
+          row = { provider: token.provider, model: token.model, calls: 0, failedCalls: 0, fallbackCalls: 0, durationMs: 0, buckets: emptyBuckets() }
           entry.byModel.set(key, row)
         }
         row.calls += 1
         if (!ok) row.failedCalls += 1
+        if (fallback) row.fallbackCalls += 1
         row.durationMs += elapsed
         if (sample) addBuckets(row.buckets, sample, 1)
       }
@@ -217,6 +221,7 @@ export function createAutoReviewTracker({ maxSessions = 200 } = {}) {
     let calls = 0
     let runningCount = 0
     let failedCount = 0
+    let fallbackCount = 0
     let durationMs = 0
     const totalBuckets = emptyBuckets()
     const modelMap = new Map()
@@ -229,17 +234,19 @@ export function createAutoReviewTracker({ maxSessions = 200 } = {}) {
       if (!entry) continue
       calls += entry.calls
       failedCount += entry.failedCalls
+      fallbackCount += entry.fallbackCalls
       durationMs += entry.durationMs
       addBuckets(totalBuckets, entry.buckets, 1)
       for (const item of entry.byModel.values()) {
         const key = routeKeyOf(item)
         let row = modelMap.get(key)
         if (!row) {
-          row = { provider: item.provider, model: item.model, calls: 0, runningCount: 0, failedCount: 0, durationMs: 0, buckets: emptyBuckets() }
+          row = { provider: item.provider, model: item.model, calls: 0, runningCount: 0, failedCount: 0, fallbackCount: 0, durationMs: 0, buckets: emptyBuckets() }
           modelMap.set(key, row)
         }
         row.calls += item.calls
         row.failedCount += item.failedCalls
+        row.fallbackCount += item.fallbackCalls
         row.durationMs += item.durationMs
         addBuckets(row.buckets, item.buckets, 1)
       }
@@ -252,7 +259,7 @@ export function createAutoReviewTracker({ maxSessions = 200 } = {}) {
           const key = routeKeyOf(active)
           let row = modelMap.get(key)
           if (!row) {
-            row = { provider: active.provider, model: active.model, calls: 0, runningCount: 0, failedCount: 0, durationMs: 0, buckets: emptyBuckets() }
+            row = { provider: active.provider, model: active.model, calls: 0, runningCount: 0, failedCount: 0, fallbackCount: 0, durationMs: 0, buckets: emptyBuckets() }
             modelMap.set(key, row)
           }
           row.calls += 1
@@ -272,6 +279,7 @@ export function createAutoReviewTracker({ maxSessions = 200 } = {}) {
           calls: row.calls,
           runningCount: row.runningCount,
           failedCount: row.failedCount,
+          fallbackCount: row.fallbackCount,
           durationMs: row.durationMs,
           totals: rowTotals,
           share: sharePercent(rowTotals.totalTokens, totals.totalTokens),
@@ -279,7 +287,7 @@ export function createAutoReviewTracker({ maxSessions = 200 } = {}) {
       })
       .sort((a, b) => (b.totals.totalTokens - a.totals.totalTokens) || (b.calls - a.calls))
 
-    return { calls, runningCount, failedCount, durationMs, totals, byModel }
+    return { calls, runningCount, failedCount, fallbackCount, durationMs, totals, byModel }
   }
 
   return {
@@ -551,7 +559,7 @@ export async function readDelegationUsage(ctx, sessionId, signal, { now = Date.n
 
   const autoReview = autoReviewTracker
     ? autoReviewTracker.summarize(visited, { now })
-    : { calls: 0, runningCount: 0, failedCount: 0, durationMs: 0, totals: finalizeBuckets(emptyBuckets()), byModel: [] }
+    : { calls: 0, runningCount: 0, failedCount: 0, fallbackCount: 0, durationMs: 0, totals: finalizeBuckets(emptyBuckets()), byModel: [] }
 
   return {
     sessionId,

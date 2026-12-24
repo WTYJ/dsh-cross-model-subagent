@@ -6,7 +6,7 @@ import vm from 'node:vm'
 // Evaluate only the pure data block. No module loader, React, browser, or DOM is simulated.
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const pure = source.split('// BEGIN PURE HELPERS')[1].split('// END PURE HELPERS')[0]
-const helpers = vm.runInNewContext(`(() => { ${pure}; return { routeKey, routeFromKey, sessionRows, defaultValue, allowlistValue, toggleAllowedRoute, allowlistOps, limitsValue, parseLimit, limitsOps, beginEdit, isDirty, rebaseDraft, draftOverlaps, globalOps, autoReviewValue, autoReviewOps, autoReviewSelectValue, autoReviewFromSelectValue, acceptedWrite, shortModelName, quickChipSummary, shouldAutoEnableTeam, popoverPosition, clampNoticePosition, formatTokensCompact, formatDurationCompact, sameRouteIdentity, isOwnBundleSubject, observeTeam, teamNotifications, teamMemberLookupIds, teamMemberBatch } })()`)
+const helpers = vm.runInNewContext(`(() => { ${pure}; return { routeKey, routeFromKey, sessionRows, defaultValue, defaultReasoningValue, allowlistValue, toggleAllowedRoute, allowlistOps, limitsValue, parseLimit, limitsOps, beginEdit, isDirty, rebaseDraft, draftOverlaps, globalOps, autoReviewValue, autoReviewOps, autoReviewSelectValue, autoReviewFromSelectValue, catalogModelOf, reasoningChoicesFor, effortOptionLabel, compatibleEffort, acceptedWrite, shortModelName, disambiguatedModelLabel, quickChipSummary, shouldAutoEnableTeam, popoverPosition, clampNoticePosition, formatTokensCompact, formatDurationCompact, sameRouteIdentity, isOwnBundleSubject, observeTeam, teamNotifications, teamMemberLookupIds, teamMemberBatch } })()`)
 const plain = value => JSON.parse(JSON.stringify(value))
 
 test('client session rows use id, keep titles/current status, projections, and filter subagents', () => {
@@ -166,6 +166,18 @@ test('quick-entry helpers format short model names, chip summaries, and clamped 
   assert.equal(helpers.shortModelName({ provider: 'magpie', model: 'workbuddy/deepseek-v4.1-flash' }), 'deepseek-v4.1-flash')
   assert.equal(helpers.shortModelName({ provider: 'ds', model: 'deepseek-chat' }), 'deepseek-chat')
   assert.equal(helpers.shortModelName(null), '')
+  const colliding = [
+    { provider: 'magpie', model: 'orgA/kimi-k3.2-flash' },
+    { provider: 'magpie', model: 'orgB/kimi-k3.2-flash' },
+    { provider: 'chanA', model: 'shared-model' },
+    { provider: 'chanB', model: 'shared-model' },
+    { provider: 'ds', model: 'deepseek-v4.1-flash' },
+  ]
+  assert.equal(helpers.disambiguatedModelLabel(colliding[0], colliding), 'orgA/kimi-k3.2-flash')
+  assert.equal(helpers.disambiguatedModelLabel(colliding[1], colliding), 'orgB/kimi-k3.2-flash')
+  assert.equal(helpers.disambiguatedModelLabel(colliding[2], colliding), 'chanA/shared-model')
+  assert.equal(helpers.disambiguatedModelLabel(colliding[3], colliding), 'chanB/shared-model')
+  assert.equal(helpers.disambiguatedModelLabel(colliding[4], colliding), 'deepseek-v4.1-flash')
 
   assert.deepEqual(plain(helpers.quickChipSummary({ defaultModel: { provider: 'ds', model: 'org/flash' } }, true)), {
     configured: true, shortModel: 'flash', fullRoute: 'ds/org/flash', teamEnabled: true,
@@ -179,7 +191,7 @@ test('quick-entry helpers format short model names, chip summaries, and clamped 
   assert.equal(normal.height, 340)
   assert.equal(normal.right, 300)
   assert.equal(normal.bottom, 108)
-  assert.equal(normal.maxHeight, 440)
+  assert.equal(normal.maxHeight, 640)
 
   const narrow = helpers.popoverPosition({ top: 220, right: 50 }, { width: 280, height: 300 }, 292, 340)
   assert.equal(narrow.width, 256)
@@ -209,11 +221,17 @@ test('quick-entry helpers format short model names, chip summaries, and clamped 
   assert.deepEqual(plain(helpers.clampNoticePosition({ left: 300.6, top: 220.4 }, { width: 340, height: 180 }, { width: 1200, height: 800 })), { left: 301, top: 220 })
 
   const reviewDef = helpers.autoReviewValue({})
-  assert.deepEqual(plain(reviewDef), { autoReviewMode: 'session', autoReviewProvider: '', autoReviewModel: '' })
+  assert.deepEqual(plain(reviewDef), {
+    autoReviewMode: 'session', autoReviewProvider: '', autoReviewModel: '',
+    autoReviewReasoningEffort: '', autoReviewFallback: true,
+  })
   assert.equal(helpers.autoReviewSelectValue(reviewDef), '')
   const reviewSub = helpers.autoReviewValue({ autoReviewMode: 'subagent' })
   assert.equal(helpers.autoReviewSelectValue(reviewSub), '__subagent__')
-  const reviewCustom = helpers.autoReviewValue({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'org/flash' })
+  const reviewCustom = helpers.autoReviewValue({
+    autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'org/flash',
+    autoReviewReasoningEffort: 'low', autoReviewFallback: false,
+  })
   const key = helpers.autoReviewSelectValue(reviewCustom)
   assert.deepEqual(plain(helpers.autoReviewFromSelectValue(key)), { autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'org/flash' })
   assert.deepEqual(plain(helpers.autoReviewFromSelectValue('__subagent__')), { autoReviewMode: 'subagent' })
@@ -222,7 +240,31 @@ test('quick-entry helpers format short model names, chip summaries, and clamped 
     { op: 'set', path: ['autoReviewMode'], value: 'custom' },
     { op: 'set', path: ['autoReviewProvider'], value: 'ds' },
     { op: 'set', path: ['autoReviewModel'], value: 'org/flash' },
+    { op: 'set', path: ['autoReviewReasoningEffort'], value: 'low' },
+    { op: 'set', path: ['autoReviewFallback'], value: false },
   ])
+
+  const cat = {
+    groups: [{
+      id: 'ds',
+      models: [
+        { id: 'A', reasoning: { efforts: [{ id: 'off', name: 'Off' }, { id: 'high', name: 'High' }], defaultEffort: 'high' } },
+        { id: 'plain' },
+      ],
+    }],
+  }
+  assert.equal(helpers.defaultReasoningValue({ defaultReasoningEffort: ' high ' }), 'high')
+  const infoA = plain(helpers.reasoningChoicesFor(cat, { provider: 'ds', model: 'A' }))
+  assert.equal(infoA.knownModel, true)
+  assert.equal(infoA.supported, true)
+  assert.equal(infoA.defaultEffort, 'high')
+  assert.equal(infoA.efforts.length, 2)
+  assert.equal(helpers.reasoningChoicesFor(cat, { provider: 'ds', model: 'plain' }).supported, false)
+  assert.equal(helpers.compatibleEffort(cat, { provider: 'ds', model: 'A' }, 'high'), 'high')
+  assert.equal(helpers.compatibleEffort(cat, { provider: 'ds', model: 'A' }, 'medium'), '')
+  assert.equal(helpers.compatibleEffort(cat, { provider: 'ds', model: 'plain' }, 'high'), '')
+  assert.equal(helpers.effortOptionLabel({ id: 'high', name: 'High' }), 'High (high)')
+  assert.equal(helpers.effortOptionLabel({ id: 'low', name: 'low' }), 'low')
 
   assert.equal(helpers.isOwnBundleSubject({ kind: 'bundle', pkg: { name: 'dsh-cross-model-subagent' } }, 'dsh-cross-model-subagent'), true)
   assert.equal(helpers.isOwnBundleSubject({ kind: 'bundle', pkg: { name: 'dsh-cross-model-subagent-preview' } }, 'dsh-cross-model-subagent-preview'), true)

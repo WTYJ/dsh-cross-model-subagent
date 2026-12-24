@@ -117,11 +117,22 @@ window.__ModuleLoader__.load({
       if (!after.routingEnabled) return before.routingEnabled ? [{ op: 'unset', path: ['defaultModel'] }] : []
       return [{ op: 'set', path: ['defaultModel'], value: { provider: after.defaultProvider, model: after.defaultModel } }]
     }
+    function defaultReasoningValue(value) {
+      return typeof value?.defaultReasoningEffort === 'string' ? value.defaultReasoningEffort.trim() : ''
+    }
     function autoReviewValue(value) {
       const mode = value?.autoReviewMode === 'subagent' || value?.autoReviewMode === 'custom' ? value.autoReviewMode : 'session'
       const provider = typeof value?.autoReviewProvider === 'string' ? value.autoReviewProvider.trim() : ''
       const model = typeof value?.autoReviewModel === 'string' ? value.autoReviewModel.trim() : ''
-      return { autoReviewMode: mode, autoReviewProvider: provider, autoReviewModel: model }
+      const effort = typeof value?.autoReviewReasoningEffort === 'string' ? value.autoReviewReasoningEffort.trim() : ''
+      const fallback = value?.autoReviewFallback !== false
+      return {
+        autoReviewMode: mode,
+        autoReviewProvider: provider,
+        autoReviewModel: model,
+        autoReviewReasoningEffort: effort,
+        autoReviewFallback: fallback,
+      }
     }
     function autoReviewOps(before, after) {
       const ops = []
@@ -136,7 +147,61 @@ window.__ModuleLoader__.load({
           ops.push({ op: 'set', path: ['autoReviewModel'], value: after.autoReviewModel })
         }
       }
+      if ((before.autoReviewReasoningEffort || '') !== (after.autoReviewReasoningEffort || '')) {
+        ops.push({ op: 'set', path: ['autoReviewReasoningEffort'], value: after.autoReviewReasoningEffort || '' })
+      }
+      if ((before.autoReviewFallback !== false) !== (after.autoReviewFallback !== false)) {
+        ops.push({ op: 'set', path: ['autoReviewFallback'], value: after.autoReviewFallback !== false })
+      }
       return ops
+    }
+    const EFFORT_ORDER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+    function catalogModelOf(catalog, route) {
+      if (!route?.provider || !route?.model || !Array.isArray(catalog?.groups)) return null
+      const group = catalog.groups.find(g => g.id === route.provider)
+      if (!group || !Array.isArray(group.models)) return null
+      return group.models.find(m => m.id === route.model) || null
+    }
+    function reasoningChoicesFor(catalog, route) {
+      if (route?.provider && route?.model) {
+        const model = catalogModelOf(catalog, route)
+        if (model) {
+          const efforts = Array.isArray(model.reasoning?.efforts) ? model.reasoning.efforts : []
+          return {
+            knownModel: true,
+            supported: efforts.length > 0,
+            efforts,
+            defaultEffort: typeof model.reasoning?.defaultEffort === 'string' ? model.reasoning.defaultEffort : '',
+          }
+        }
+      }
+      const map = new Map()
+      for (const group of catalog?.groups || []) {
+        for (const model of group.models || []) {
+          for (const effort of model.reasoning?.efforts || []) {
+            if (effort?.id && !map.has(effort.id)) map.set(effort.id, effort)
+          }
+        }
+      }
+      const efforts = [...map.values()].sort((a, b) => {
+        const ia = EFFORT_ORDER.indexOf(a.id)
+        const ib = EFFORT_ORDER.indexOf(b.id)
+        if (ia !== -1 && ib !== -1) return ia - ib
+        if (ia !== -1) return -1
+        if (ib !== -1) return 1
+        return a.id.localeCompare(b.id)
+      })
+      return { knownModel: false, supported: efforts.length > 0, efforts, defaultEffort: '' }
+    }
+    function effortOptionLabel(effort) {
+      if (!effort) return ''
+      return effort.name && effort.name !== effort.id ? effort.name + ' (' + effort.id + ')' : effort.id
+    }
+    function compatibleEffort(catalog, route, currentEffort) {
+      if (!currentEffort) return ''
+      const info = reasoningChoicesFor(catalog, route)
+      if (!info.knownModel) return currentEffort
+      return info.supported && info.efforts.some(item => item.id === currentEffort) ? currentEffort : ''
     }
     function autoReviewSelectValue(review) {
       if (review.autoReviewMode === 'subagent') return '__subagent__'
@@ -161,6 +226,23 @@ window.__ModuleLoader__.load({
       const parts = route.model.split('/').filter(Boolean)
       return parts.length ? parts[parts.length - 1] : route.model
     }
+    function disambiguatedModelLabel(route, allRoutes) {
+      const short = shortModelName(route)
+      if (!short) return ''
+      const sameShort = []
+      const seenKeys = new Set()
+      for (const item of allRoutes || []) {
+        if (!item?.provider || !item?.model) continue
+        const key = routeKey(item)
+        if (seenKeys.has(key)) continue
+        seenKeys.add(key)
+        if (shortModelName(item) === short) sameShort.push(item)
+      }
+      if (sameShort.length <= 1) return short
+      const sameModel = sameShort.filter(item => item.model === route.model)
+      if (sameModel.length <= 1) return route.model
+      return route.provider ? route.provider + '/' + route.model : route.model
+    }
     function quickChipSummary(nativeValue, teamEnabled) {
       const def = defaultValue(nativeValue || {})
       const configured = def.routingEnabled
@@ -184,7 +266,7 @@ window.__ModuleLoader__.load({
       const right = Math.max(margin, Math.min(desiredRight, vw - safeWidth - margin))
       const top = rect?.top ?? vh - 56
       const bottom = Math.max(margin, vh - top + 8)
-      const maxHeight = Math.max(180, Math.min(440, top - margin * 2))
+      const maxHeight = Math.max(180, Math.min(640, top - margin * 2))
       const safeHeight = Math.min(height, maxHeight)
       return { width: safeWidth, height: safeHeight, right, bottom, maxHeight }
     }
@@ -304,6 +386,16 @@ window.__ModuleLoader__.load({
         quickOpenAll: '全部设置', quickRefreshCatalog: '刷新模型列表',
         quickDefaultModel: '默认子智能体模型', quickDefaultParentOption: '沿用父级模型',
         quickAutoReviewModel: '自动审查模型', quickAutoReviewSession: '沿用当前会话模型', quickAutoReviewSubagent: '跟随默认子智能体模型',
+        quickReasoningEffort: '思考强度', quickAutoReviewFallback: '审查异常回退主模型',
+        reasoningEffortLabel: '默认思考强度',
+        reasoningEffortModelDefault: '跟随模型默认',
+        reasoningEffortModelDefaultNamed: '跟随模型默认（{effort}）',
+        reasoningEffortInheritParent: '沿用父级思考强度（默认）',
+        reasoningEffortParentHint: '对新建普通子代理生效；若子代理模型不支持该档位则自动回退默认。',
+        reasoningEffortUnsupported: '当前所选模型不支持单独调节思考强度。',
+        reasoningEffortIncompatible: '当前模型不支持「{effort}」档位，运行时将自动回退至模型默认。',
+        reasoningEffortIncompatibleShort: '不支持（将回退默认）',
+        reasoningEffortActive: '思考：{effort}',
         autoReviewSectionTitle: '自动审查', autoReviewCardTitle: '自动审查模型',
         autoReviewCardHint: '当会话开启 DSH 实验性「自动审查」权限模式时，改由指定模型执行工具调用前审查（零侵入路由，不改变安全拦截策略）。',
         autoReviewModeLabel: '审查模型策略',
@@ -311,6 +403,11 @@ window.__ModuleLoader__.load({
         autoReviewModeSubagent: '跟随默认子智能体模型',
         autoReviewModeCustom: '指定独立审查模型',
         autoReviewCustomModel: '审查执行模型',
+        autoReviewReasoningLabel: '审查思考强度',
+        autoReviewReasoningHint: '可调低或关闭思考以加快审查并节省 Token；若目标模型不支持该档位则自动回退默认。',
+        autoReviewFallbackLabel: '审查异常时自动回退主模型',
+        autoReviewFallbackHint: '开启后，指定审查模型出现报错、限流、超时、离线或输出不合规时，自动改由当前会话主模型完成审查；关闭则直接报错不回退。',
+        autoReviewFallbackOffTag: '不回退主模型',
         autoReviewSubagentFallback: '跟随默认子智能体模型（当前未指定，回退至会话模型）',
         autoReviewCustomFallback: '未选择审查模型（回退至会话模型）',
         quickAllowSelection: '允许智能体自主选模', quickAllowNeedModels: '需先在全部设置中勾选可选模型。',
@@ -335,6 +432,7 @@ window.__ModuleLoader__.load({
         usageBreakdownTip: '输入 {in} · 缓存读 {read} · 缓存写 {write} · 输出 {out}',
         usageTruncated: '子代理树节点过多，仅统计前 50 个会话。',
         usageAutoReview: '自动审查', usageAutoReviewCalls: '{count} 次', usageAutoReviewFailed: '失败 {count}',
+        usageAutoReviewFallback: '回退 {count}',
         usageAutoReviewEffective: '非缓存 {tokens}',
         usageAutoReviewHint: '统计本次运行期间的自动审查调用（DSH 不持久化审查日志），独立于上方主/子代理分流统计。',
         teamsTitle: '团队协作',
@@ -343,7 +441,7 @@ window.__ModuleLoader__.load({
         target: '目标会话', noSession: '暂无可选会话。请先创建或打开会话，再刷新。', current: '当前会话', sessionLoading: '正在加载会话…',
         sessionTeamState: '当前状态：', sessionTeamOn: '已开启', sessionTeamOff: '未开启', sessionTeamLoading: '正在读取…',
         sessionTeamEnable: '开启团队协作', sessionTeamDisable: '关闭团队协作',
-        sessionTeamConfirmDisable: '该会话已有模型请求记录，关闭团队协作不会删除共享任务。确认关闭？',
+        sessionTeamConfirmDisable: '该会话已有模型请求记录。关闭团队协作会变更团队系统提示词并保留已有共享任务，不会影响自动审查。确认关闭？',
         sessionTeamConfirmAction: '确认关闭',
         sessionTeamUpdated: '已同步该会话的团队协作状态。',
         save: '保存', saving: '保存中…', discard: '撤销', saved: '已保存',
@@ -419,6 +517,16 @@ window.__ModuleLoader__.load({
         quickOpenAll: 'All settings', quickRefreshCatalog: 'Refresh model list',
         quickDefaultModel: 'Default Subagent model', quickDefaultParentOption: 'Same as parent',
         quickAutoReviewModel: 'Auto review model', quickAutoReviewSession: 'Same as session model', quickAutoReviewSubagent: 'Follow default Subagent model',
+        quickReasoningEffort: 'Reasoning', quickAutoReviewFallback: 'Fallback to main on error',
+        reasoningEffortLabel: 'Default reasoning effort',
+        reasoningEffortModelDefault: 'Model default',
+        reasoningEffortModelDefaultNamed: 'Model default ({effort})',
+        reasoningEffortInheritParent: 'Inherit parent effort (default)',
+        reasoningEffortParentHint: 'Applies to new ordinary subagents; falls back to model default if unsupported.',
+        reasoningEffortUnsupported: 'The selected model does not expose configurable reasoning efforts.',
+        reasoningEffortIncompatible: 'The selected model does not support “{effort}”; runtime will fall back to the model default.',
+        reasoningEffortIncompatibleShort: 'unsupported · falls back',
+        reasoningEffortActive: 'Effort: {effort}',
         autoReviewSectionTitle: 'Auto review', autoReviewCardTitle: 'Auto review model',
         autoReviewCardHint: 'When a session uses DSH’s experimental Auto review permission mode, route pre-tool review requests to this model without modifying official safety checks.',
         autoReviewModeLabel: 'Review model strategy',
@@ -426,6 +534,11 @@ window.__ModuleLoader__.load({
         autoReviewModeSubagent: 'Follow default Subagent model',
         autoReviewModeCustom: 'Use a dedicated review model',
         autoReviewCustomModel: 'Review model',
+        autoReviewReasoningLabel: 'Review reasoning effort',
+        autoReviewReasoningHint: 'Use lower effort or off for faster, cheaper reviews; falls back to model default if unsupported.',
+        autoReviewFallbackLabel: 'Fall back to main model on review failure',
+        autoReviewFallbackHint: 'When on, automatically falls back to the session’s main model if the review model errors, times out, is offline, or emits invalid JSON; when off, failures are not retried on the main model.',
+        autoReviewFallbackOffTag: 'No main fallback',
         autoReviewSubagentFallback: 'Follow default Subagent model (unset; falls back to session model)',
         autoReviewCustomFallback: 'No review model chosen (falls back to session model)',
         quickAllowSelection: 'Allow agent model selection', quickAllowNeedModels: 'Choose allowed models in All settings first.',
@@ -450,6 +563,7 @@ window.__ModuleLoader__.load({
         usageBreakdownTip: 'Input {in} · Cache read {read} · Cache write {write} · Output {out}',
         usageTruncated: 'Subagent tree truncated to the first 50 sessions.',
         usageAutoReview: 'Auto review', usageAutoReviewCalls: '{count} calls', usageAutoReviewFailed: '{count} failed',
+        usageAutoReviewFallback: '{count} fallback',
         usageAutoReviewEffective: 'Uncached {tokens}',
         usageAutoReviewHint: 'Tracks in-memory Auto review calls during this run (not persisted by DSH), separate from main/subagent offload above.',
         teamsTitle: 'Agent Teams',
@@ -458,7 +572,7 @@ window.__ModuleLoader__.load({
         target: 'Target session', noSession: 'No sessions available. Create or open a session, then refresh.', current: 'Current', sessionLoading: 'Loading sessions…',
         sessionTeamState: 'Status: ', sessionTeamOn: 'Enabled', sessionTeamOff: 'Disabled', sessionTeamLoading: 'Checking…',
         sessionTeamEnable: 'Enable Agent Teams', sessionTeamDisable: 'Disable Agent Teams',
-        sessionTeamConfirmDisable: 'This session already has model requests. Disabling Agent Teams keeps existing shared tasks. Disable anyway?',
+        sessionTeamConfirmDisable: 'This session already has model requests. Disabling Agent Teams updates team prompt instructions and keeps existing shared tasks, without affecting Auto review. Disable anyway?',
         sessionTeamConfirmAction: 'Confirm disable',
         sessionTeamUpdated: 'Session Agent Teams state synced.',
         save: 'Save', saving: 'Saving…', discard: 'Discard', saved: 'Saved',
@@ -761,7 +875,7 @@ window.__ModuleLoader__.load({
   background: transparent; color: ${C.secondary}; cursor: pointer;
 }
 .cms-q-pop .cms-q-body {
-  flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable;
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
   padding: 10px 12px; display: flex; flex-direction: column; gap: 10px;
 }
 .cms-q-pop .cms-q-stack { display: grid; gap: 10px; align-content: start; }
@@ -798,7 +912,7 @@ window.__ModuleLoader__.load({
   font-size: 11px; font-weight: 600; color: ${C.secondary};
 }
 .cms-q-pop .cms-q-card-title { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
-.cms-q-pop .cms-q-item { padding: 8px 10px; display: grid; gap: 5px; }
+.cms-q-pop .cms-q-item { padding: 7px 10px; display: grid; gap: 5px; }
 .cms-q-pop .cms-q-item + .cms-q-item { border-top: 0.5px solid ${C.borderSoft}; }
 .cms-q-pop .cms-q-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .cms-q-pop .cms-q-field-label {
@@ -815,10 +929,15 @@ window.__ModuleLoader__.load({
   color: ${C.secondary}; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer;
 }
 .cms-q-pop .cms-q-select {
-  width: 100%; min-width: 0; box-sizing: border-box; height: 30px; padding: 0 8px;
+  width: 100%; min-width: 0; box-sizing: border-box; height: 29px; padding: 0 8px;
   border: 0.5px solid ${C.borderControl}; border-radius: 7px; background: ${C.surface};
   color: ${C.text}; font: inherit; font-size: 12px; text-overflow: ellipsis; color-scheme: inherit;
 }
+.cms-q-pop .cms-q-subrow {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px;
+}
+.cms-q-pop .cms-q-sublabel { font-size: 11px; color: ${C.muted}; flex: 0 0 auto; }
+.cms-q-pop .cms-q-select-sm { height: 25px; font-size: 11.5px; padding: 0 6px; width: auto; max-width: 185px; flex: 0 1 185px; }
 .cms-q-pop .cms-q-select optgroup { background-color: ${C.surface}; color: ${C.secondary}; font-weight: 600; font-style: normal; }
 .cms-q-pop .cms-q-select option { background-color: ${C.surface}; color: ${C.text}; }
 .cms-q-pop .cms-q-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; padding: 0 9px; border: 0.5px solid ${C.border}; border-radius: ${C.radiusSm}; background: ${C.surface}; color: ${C.text}; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
@@ -844,7 +963,12 @@ window.__ModuleLoader__.load({
   padding: 7px 10px; display: grid; gap: 4px;
 }
 .cms-q-pop .cms-q-urow + .cms-q-urow { border-top: 0.5px solid ${C.borderSoft}; }
-.cms-q-pop .cms-q-urow-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.cms-q-pop .cms-q-urow-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; width: 100%; }
+.cms-q-pop .cms-q-urow-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-left: 11px; min-width: 0; font-size: 11px; color: ${C.muted}; font-variant-numeric: tabular-nums; }
+.cms-q-pop .cms-q-inline-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.cms-q-pop .cms-q-meta-sep { opacity: 0.45; }
+.cms-q-pop .cms-q-meta-warn { color: ${C.warn}; }
+.cms-q-pop .cms-q-meta-err { color: ${C.error}; }
 .cms-q-pop .cms-q-uleft { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 auto; }
 .cms-q-pop .cms-q-uname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; color: ${C.text}; }
 .cms-q-pop .cms-q-umeta { flex: 0 0 auto; font-size: 11px; color: ${C.muted}; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 6px; }
@@ -854,13 +978,17 @@ window.__ModuleLoader__.load({
   background: ${C.surface}; border: 0.5px solid ${C.borderSoft}; color: ${C.secondary};
   max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto;
 }
+.cms-q-pop .cms-q-tag-fixed { max-width: none; flex: 0 0 auto; }
 .cms-q-pop .cms-q-tag-brand { color: ${C.violet}; border-color: color-mix(in srgb, ${C.violet} 48%, transparent); background: color-mix(in srgb, ${C.violet} 12%, ${C.surface}); }
 .cms-q-pop .cms-q-tag-warn { color: ${C.warn}; border-color: color-mix(in srgb, ${C.warn} 48%, transparent); background: color-mix(in srgb, ${C.warn} 12%, ${C.surface}); }
 .cms-q-pop .cms-q-tag-err { color: ${C.error}; border-color: color-mix(in srgb, ${C.error} 48%, transparent); background: color-mix(in srgb, ${C.error} 10%, ${C.surface}); }
 .cms-q-pop .cms-q-sharebar { height: 2.5px; border-radius: 999px; background: ${C.surface}; overflow: hidden; }
 .cms-q-pop .cms-q-sharefill { height: 100%; border-radius: 999px; opacity: 0.85; }
 .cms-q-pop .cms-q-card-review { border-color: color-mix(in srgb, ${C.warn} 30%, ${C.borderSoft}); }
-.cms-q-pop .cms-q-card-review .cms-q-card-head { background: color-mix(in srgb, ${C.warn} 8%, transparent); }
+.cms-q-pop .cms-q-card-review .cms-q-card-head {
+  background: color-mix(in srgb, ${C.warn} 8%, transparent);
+  display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 3px;
+}
 .cms-q-pop .cms-q-empty {
   padding: 18px 12px; text-align: center; font-size: 12px; color: ${C.muted};
   background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; border-radius: 9px;
@@ -1412,41 +1540,96 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function GlobalSection({ scope, snap, t, catalog, blocked, missing, setBusy }) {
+    function ReasoningSelect({ t, catalog, route, value, disabled, onChange, label, defaultLabel, hint }) {
+      const info = reasoningChoicesFor(catalog, route)
+      const defaultEntry = info.defaultEffort ? info.efforts.find(e => e.id === info.defaultEffort) : null
+      const baseDefault = defaultLabel || (info.defaultEffort
+        ? t('reasoningEffortModelDefaultNamed').replace('{effort}', defaultEntry?.name || info.defaultEffort)
+        : t('reasoningEffortModelDefault'))
+      const incompatible = !!value && catalog.loaded && info.knownModel && (!info.supported || !info.efforts.some(e => e.id === value))
+      const known = !value || info.efforts.some(e => e.id === value)
+      if (catalog.loaded && info.knownModel && !info.supported && !value) {
+        return h('p', { style: S.hint }, t('reasoningEffortUnsupported'))
+      }
+      return h('div', { className: 'cms-stack-sm' },
+        h(Select, { label, value, disabled, onChange },
+          h(Option, { value: '' }, baseDefault),
+          value && !known ? h(Option, { value }, value + ' · ' + t(incompatible ? 'reasoningEffortIncompatibleShort' : 'stale')) : null,
+          info.efforts.map(effort => h(Option, { key: effort.id, value: effort.id }, effortOptionLabel(effort)))),
+        incompatible ? h(Note, { icon: 'info' }, t('reasoningEffortIncompatible').replace('{effort}', value)) : null,
+        !incompatible && hint ? h('p', { style: S.hint }, hint) : null)
+    }
+
+    function GlobalSection({ scope, snap, pluginScope, pluginSnap, t, catalog, blocked, pluginBlocked, missing, pluginMissing, setBusy }) {
       const editor = useEditor(scope, snap, defaultValue, setBusy, t)
+      const effortEditor = useEditor(pluginScope, pluginSnap, defaultReasoningValue, setBusy, t)
       const value = editor.value
       const saved = defaultValue(snap.value || {})
-      const activeText = saved.routingEnabled ? saved.defaultProvider + '/' + saved.defaultModel : t('parent')
+      const savedEffort = defaultReasoningValue(pluginSnap?.value || {})
+      const activeBase = saved.routingEnabled ? saved.defaultProvider + '/' + saved.defaultModel : t('parent')
+      const activeText = savedEffort ? activeBase + ' · ' + t('reasoningEffortActive').replace('{effort}', savedEffort) : activeBase
       const modelRef = useRef(null)
       const modelHelpId = useId()
       const titleId = useId()
-      const submit = () => {
-        if (blocked) return
-        if (value.routingEnabled && !containsRoute(catalog, { provider: value.defaultProvider, model: value.defaultModel })) {
+      const currentRoute = value.routingEnabled && value.defaultProvider && value.defaultModel
+        ? { provider: value.defaultProvider, model: value.defaultModel } : null
+      const combinedDirty = editor.dirty || effortEditor.dirty
+      const combinedSaving = editor.saving || effortEditor.saving
+      const combinedConflict = editor.conflict || effortEditor.conflict
+      const submit = async () => {
+        if (blocked && pluginBlocked) return
+        if (editor.dirty && value.routingEnabled && !containsRoute(catalog, { provider: value.defaultProvider, model: value.defaultModel })) {
           editor.setInvalid(true)
           if (modelRef.current && typeof modelRef.current.focus === 'function') modelRef.current.focus()
           return
         }
-        if (editor.dirty) {
+        if (editor.dirty && !blocked) {
           const ops = globalOps(editor.baseline, value)
-          if (ops.length) void editor.save(ops)
+          if (ops.length) await editor.save(ops)
+        }
+        if (effortEditor.dirty && !pluginBlocked) {
+          await effortEditor.save([{ op: 'set', path: ['defaultReasoningEffort'], value: effortEditor.value }])
         }
       }
-      const changeRoute = route => { editor.change(Object.assign({}, value, { defaultProvider: route.provider, defaultModel: route.model })) }
+      const changeRoute = route => {
+        editor.change(Object.assign({}, value, { defaultProvider: route.provider, defaultModel: route.model }))
+        const nextEffort = compatibleEffort(catalog, route, effortEditor.value)
+        if (nextEffort !== effortEditor.value) effortEditor.change(nextEffort)
+      }
+      const discardAll = () => { editor.discard(); effortEditor.discard() }
+      const rebaseAll = () => { if (editor.conflict) editor.rebase(); if (effortEditor.conflict) effortEditor.rebase() }
+      const combinedEditor = {
+        dirty: combinedDirty,
+        saving: combinedSaving,
+        conflict: combinedConflict,
+        overlap: editor.overlap || effortEditor.overlap,
+        error: editor.error || effortEditor.error,
+        message: editor.message || effortEditor.message,
+        warning: editor.warning || effortEditor.warning,
+        discard: discardAll,
+        rebase: rebaseAll,
+      }
       return h(Card, { title: t('globalTitle'), titleId, hint: t('globalHint'), icon: 'cpu', accent: C.accent, headingLevel: 'h3' },
         missing ? h(Note, { icon: 'info' }, t('nativeUnavailable')) : null,
         !missing && snap.status === 'ready'
           ? h('p', { style: S.effective }, t('effective'), h('strong', { className: 'cms-saved' }, activeText))
           : null,
-        h('form', { className: 'cms-stack', 'aria-labelledby': titleId, onSubmit: e => { e.preventDefault(); submit() }, noValidate: true },
+        h('form', { className: 'cms-stack', 'aria-labelledby': titleId, onSubmit: e => { e.preventDefault(); void submit() }, noValidate: true },
           h(Toggle, { label: t('enable'), hint: value.routingEnabled ? undefined : t('off'), checked: value.routingEnabled, disabled: blocked,
             onChange: enabled => { editor.change(Object.assign({}, value, { routingEnabled: enabled })) } }),
           value.routingEnabled
             ? h(ModelPicker, { t, catalog, label: t('model'), value: { provider: value.defaultProvider, model: value.defaultModel }, disabled: blocked,
               onChange: changeRoute, invalid: editor.invalid, describedBy: modelHelpId, selectRef: modelRef })
             : null,
+          !pluginMissing ? h(ReasoningSelect, {
+            t, catalog, route: currentRoute, value: effortEditor.value, disabled: pluginBlocked,
+            onChange: effortEditor.change,
+            label: t('reasoningEffortLabel'),
+            defaultLabel: !value.routingEnabled ? t('reasoningEffortInheritParent') : undefined,
+            hint: !value.routingEnabled && effortEditor.value ? t('reasoningEffortParentHint') : undefined,
+          }) : null,
           h('span', { id: modelHelpId, role: 'status', className: 'cms-field-error', hidden: !editor.invalid }, editor.invalid ? t('needModel') : ''),
-          h(EditorFooter, { editor, t, disabled: blocked }),
+          h(EditorFooter, { editor: combinedEditor, t, disabled: blocked && pluginBlocked }),
         ),
       )
     }
@@ -1866,6 +2049,7 @@ window.__ModuleLoader__.load({
                     h('span', { className: autoReview.runningCount > 0 ? 'cms-dot-live' : 'cms-dot-idle' }),
                     h('span', { className: 'cms-usage-name' }, t('usageAutoReview')),
                     h('span', { className: 'cms-pill cms-pill-warn' }, t('usageAutoReviewCalls').replace('{count}', String(autoReview.calls))),
+                    autoReview.fallbackCount > 0 ? h('span', { className: 'cms-pill cms-pill-warn' }, t('usageAutoReviewFallback').replace('{count}', String(autoReview.fallbackCount))) : null,
                     autoReview.failedCount > 0 ? h('span', { className: 'cms-pill', style: { color: C.error, borderColor: C.error } }, t('usageAutoReviewFailed').replace('{count}', String(autoReview.failedCount))) : null,
                     autoReview.totals.effectiveTokens > 0 ? h('span', { className: 'cms-pill' }, t('usageAutoReviewEffective').replace('{tokens}', formatTokensCompact(autoReview.totals.effectiveTokens))) : null),
                   h('div', { className: 'cms-usage-right' },
@@ -1884,6 +2068,7 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'cms-usage-name' }, item.provider + '/' + item.model),
                       h('span', { className: 'cms-pill cms-pill-warn' }, t('usageAutoReviewCalls').replace('{count}', String(item.calls))),
                       cross ? h('span', { className: 'cms-pill cms-pill-brand' }, t('usageCrossModel')) : null,
+                      item.fallbackCount > 0 ? h('span', { className: 'cms-pill cms-pill-warn' }, t('usageAutoReviewFallback').replace('{count}', String(item.fallbackCount))) : null,
                       item.failedCount > 0 ? h('span', { className: 'cms-pill', style: { color: C.error, borderColor: C.error } }, t('usageAutoReviewFailed').replace('{count}', String(item.failedCount))) : null),
                     h('div', { className: 'cms-usage-right' },
                       formatDurationCompact(item.durationMs) ? h('span', null, formatDurationCompact(item.durationMs)) : null,
@@ -2073,6 +2258,7 @@ window.__ModuleLoader__.load({
       const teamEnabled = useProjection('agentTeam', team => team?.enabled === true)
       const catalogCount = useProjection('subagentCatalog', list => Array.isArray(list) ? list.length : 0)
       const hasModelRequest = useProjection('modelSelection', sel => sel ? sel.lastUsed !== null : false)
+      const sessionRoute = useProjection('modelSelection', sel => sel?.pending ?? sel?.lastUsed ?? null)
       const nativeScope = useMemo(() => ctx.configForms.get(NATIVE_MODEL_CONFIG), [ctx])
       const limitsScope = useMemo(() => ctx.configForms.get(NATIVE_SUBAGENT_CONFIG), [ctx])
       const pluginScope = useMemo(() => ctx.configForms.get(CONFIG), [ctx])
@@ -2094,7 +2280,9 @@ window.__ModuleLoader__.load({
       const feedbackTimer = useRef(null)
       const titleId = useId()
       const selectId = useId()
+      const defaultEffortId = useId()
       const reviewSelectId = useId()
+      const reviewEffortId = useId()
       const usage = useDelegationUsage(sessionId, open && tab === 'usage', usageRefresh)
 
       useEffect(() => {
@@ -2135,7 +2323,7 @@ window.__ModuleLoader__.load({
       const measure = useCallback(() => {
         const rect = triggerRef.current?.getBoundingClientRect?.()
         if (!rect) return
-        setPos(popoverPosition(rect, { width: window.innerWidth, height: window.innerHeight }, 344, 416))
+        setPos(popoverPosition(rect, { width: window.innerWidth, height: window.innerHeight }, 352, 564))
       }, [])
 
       useEffect(() => {
@@ -2170,6 +2358,7 @@ window.__ModuleLoader__.load({
       const summary = quickChipSummary(nativeSnap.value, teamEnabled)
       const allow = allowlistValue(nativeSnap.value || {})
       const limits = limitsValue(limitsSnap.value || {})
+      const defaultEffort = defaultReasoningValue(pluginSnap.value || {})
       const review = autoReviewValue(pluginSnap.value || {})
       const nativeWritable = nativeSnap.status === 'ready' && nativeSnap.writable
       const pluginWritable = pluginSnap.status === 'ready' && pluginSnap.writable
@@ -2182,6 +2371,20 @@ window.__ModuleLoader__.load({
         setSaving(true); setFeedback({ ok: '', error: '' })
         try {
           if (acceptedWrite(await nativeScope.mutate(ops, current.revision))) showOk(t('saved'))
+          else setFeedback({ ok: '', error: t('refused') })
+        } catch (err) {
+          setFeedback({ ok: '', error: err?.message || t('error') })
+        } finally {
+          if (alive.current) setSaving(false)
+        }
+      }
+
+      const mutatePlugin = async ops => {
+        const current = pluginScope.getSnapshot()
+        if (saving || current.status !== 'ready' || !current.writable || !ops.length) return
+        setSaving(true); setFeedback({ ok: '', error: '' })
+        try {
+          if (acceptedWrite(await pluginScope.mutate(ops, current.revision))) showOk(t('saved'))
           else setFeedback({ ok: '', error: t('refused') })
         } catch (err) {
           setFeedback({ ok: '', error: err?.message || t('error') })
@@ -2206,6 +2409,12 @@ window.__ModuleLoader__.load({
             if (alive.current) setFeedback({ ok: '', error: t('refused') })
             return
           }
+          const pluginCurrent = pluginScope.getSnapshot()
+          const prevEffort = defaultReasoningValue(pluginCurrent.value || {})
+          const nextEffort = compatibleEffort(catalog, next, prevEffort)
+          if (nextEffort !== prevEffort && pluginCurrent.status === 'ready' && pluginCurrent.writable) {
+            await pluginScope.mutate([{ op: 'set', path: ['defaultReasoningEffort'], value: nextEffort }], pluginCurrent.revision)
+          }
           if (autoTeam) {
             const res = await agentTeamsRemote.setEnabled(sessionId, true)
             if (!alive.current) return
@@ -2221,16 +2430,28 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const selectDefaultEffort = async effort => {
+        await mutatePlugin([{ op: 'set', path: ['defaultReasoningEffort'], value: effort }])
+      }
+
       const selectAutoReview = async raw => {
         const parsed = autoReviewFromSelectValue(raw)
         if (!parsed) return
         const current = pluginScope.getSnapshot()
         if (saving || current.status !== 'ready' || !current.writable) return
         const before = autoReviewValue(current.value || {})
+        const nextRoute = parsed.autoReviewMode === 'custom'
+          ? { provider: parsed.autoReviewProvider, model: parsed.autoReviewModel }
+          : parsed.autoReviewMode === 'subagent' && summary.configured
+            ? { provider: nativeSnap.value.defaultModel.provider, model: nativeSnap.value.defaultModel.model }
+            : sessionRoute
+        const nextEffort = compatibleEffort(catalog, nextRoute, before.autoReviewReasoningEffort)
         const after = {
           autoReviewMode: parsed.autoReviewMode,
           autoReviewProvider: parsed.autoReviewProvider ?? before.autoReviewProvider,
           autoReviewModel: parsed.autoReviewModel ?? before.autoReviewModel,
+          autoReviewReasoningEffort: nextEffort,
+          autoReviewFallback: before.autoReviewFallback,
         }
         const ops = autoReviewOps(before, after)
         if (!ops.length) return
@@ -2243,6 +2464,14 @@ window.__ModuleLoader__.load({
         } finally {
           if (alive.current) setSaving(false)
         }
+      }
+
+      const selectAutoReviewEffort = async effort => {
+        await mutatePlugin([{ op: 'set', path: ['autoReviewReasoningEffort'], value: effort }])
+      }
+
+      const toggleAutoReviewFallback = async () => {
+        await mutatePlugin([{ op: 'set', path: ['autoReviewFallback'], value: !review.autoReviewFallback }])
       }
 
       const toggleAllowSelection = () => {
@@ -2276,11 +2505,32 @@ window.__ModuleLoader__.load({
       const selectedReviewKey = autoReviewSelectValue(review)
       const reviewCustomInCatalog = !selectedReviewKey || selectedReviewKey === '__subagent__'
         || catalog.groups.some(g => (g.models || []).some(m => routeKey({ provider: g.id, model: m.id }) === selectedReviewKey))
+      const defaultEffortRoute = summary.configured
+        ? { provider: nativeSnap.value.defaultModel.provider, model: nativeSnap.value.defaultModel.model }
+        : sessionRoute
+      const defaultEffortInfo = reasoningChoicesFor(catalog, defaultEffortRoute)
+      const defaultEffortDefault = summary.configured
+        ? (defaultEffortInfo.defaultEffort
+          ? t('reasoningEffortModelDefaultNamed').replace('{effort}', defaultEffortInfo.efforts.find(e => e.id === defaultEffortInfo.defaultEffort)?.name || defaultEffortInfo.defaultEffort)
+          : t('reasoningEffortModelDefault'))
+        : t('reasoningEffortInheritParent')
+      const reviewEffortRoute = review.autoReviewMode === 'custom' && review.autoReviewProvider && review.autoReviewModel
+        ? { provider: review.autoReviewProvider, model: review.autoReviewModel }
+        : review.autoReviewMode === 'subagent' && summary.configured
+          ? { provider: nativeSnap.value.defaultModel.provider, model: nativeSnap.value.defaultModel.model }
+          : sessionRoute
+      const reviewEffortInfo = reasoningChoicesFor(catalog, reviewEffortRoute)
+      const reviewEffortDefault = reviewEffortInfo.defaultEffort
+        ? t('reasoningEffortModelDefaultNamed').replace('{effort}', reviewEffortInfo.efforts.find(e => e.id === reviewEffortInfo.defaultEffort)?.name || reviewEffortInfo.defaultEffort)
+        : t('reasoningEffortModelDefault')
       const reviewSubagentLabel = summary.configured
         ? t('quickAutoReviewSubagent') + ' (' + summary.shortModel + ')'
         : t('quickAutoReviewSubagent')
       const chipText = t(summary.teamEnabled ? 'quickChipTeamPrefix' : 'quickChipPrefix') + (summary.configured ? summary.shortModel : t('quickChipParent'))
       const usageModelColors = buildModelColorMap(usage.data)
+      const usageAllRoutes = usage.data
+        ? [...(usage.data.byModel || []), ...(usage.data.autoReview?.byModel || []), usage.data.root?.route, ...(usage.data.children || []).map(c => c.route)].filter(Boolean)
+        : []
       const tooltipParts = [
         t('quickChipTooltip'),
         summary.configured ? summary.fullRoute : t('parent'),
@@ -2361,6 +2611,19 @@ window.__ModuleLoader__.load({
                       catalog.groups.map(g => h(OptGroup, { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
                         h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
                           (m.name || m.id) + ' · ' + g.id + '/' + m.id))))),
+                    (defaultEffortInfo.supported || defaultEffort) ? h('div', { className: 'cms-q-subrow' },
+                      h('label', { htmlFor: defaultEffortId, className: 'cms-q-sublabel' }, t('quickReasoningEffort')),
+                      h('select', {
+                        id: defaultEffortId,
+                        className: 'cms-q-select cms-q-select-sm',
+                        value: defaultEffort,
+                        disabled: !pluginWritable || saving,
+                        onChange: e => { void selectDefaultEffort(e.target.value) },
+                      },
+                        h(Option, { value: '' }, defaultEffortDefault),
+                        defaultEffort && !defaultEffortInfo.efforts.some(e => e.id === defaultEffort)
+                          ? h(Option, { value: defaultEffort }, defaultEffort + ' · ' + t('reasoningEffortIncompatibleShort')) : null,
+                        defaultEffortInfo.efforts.map(e => h(Option, { key: e.id, value: e.id }, effortOptionLabel(e))))) : null,
                     catalog.loading ? h('span', { style: { fontSize: '11px', color: C.muted } }, t('modelsLoading')) : null),
                   h('div', { className: 'cms-q-item' },
                     h('label', { htmlFor: reviewSelectId, className: 'cms-q-field-label' },
@@ -2379,7 +2642,30 @@ window.__ModuleLoader__.load({
                         ? h(Option, { value: selectedReviewKey }, review.autoReviewProvider + '/' + review.autoReviewModel) : null,
                       catalog.groups.map(g => h(OptGroup, { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
                         h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
-                          (m.name || m.id) + ' · ' + g.id + '/' + m.id))))))),
+                          (m.name || m.id) + ' · ' + g.id + '/' + m.id))))),
+                    (reviewEffortInfo.supported || review.autoReviewReasoningEffort) ? h('div', { className: 'cms-q-subrow' },
+                      h('label', { htmlFor: reviewEffortId, className: 'cms-q-sublabel' }, t('quickReasoningEffort')),
+                      h('select', {
+                        id: reviewEffortId,
+                        className: 'cms-q-select cms-q-select-sm',
+                        value: review.autoReviewReasoningEffort,
+                        disabled: !pluginWritable || saving,
+                        onChange: e => { void selectAutoReviewEffort(e.target.value) },
+                      },
+                        h(Option, { value: '' }, reviewEffortDefault),
+                        review.autoReviewReasoningEffort && !reviewEffortInfo.efforts.some(e => e.id === review.autoReviewReasoningEffort)
+                          ? h(Option, { value: review.autoReviewReasoningEffort }, review.autoReviewReasoningEffort + ' · ' + t('reasoningEffortIncompatibleShort')) : null,
+                        reviewEffortInfo.efforts.map(e => h(Option, { key: e.id, value: e.id }, effortOptionLabel(e))))) : null,
+                    h('div', { className: 'cms-q-subrow' },
+                      h('span', { className: 'cms-q-sublabel' }, t('quickAutoReviewFallback')),
+                      h('button', {
+                        type: 'button', role: 'switch',
+                        'aria-checked': review.autoReviewFallback ? 'true' : 'false',
+                        'aria-label': t('quickAutoReviewFallback'),
+                        className: 'cms-q-switch',
+                        disabled: !pluginWritable || saving,
+                        onClick: () => { void toggleAutoReviewFallback() },
+                      }, h('span', { className: 'cms-q-thumb' }))))),
 
                 h('div', { className: 'cms-q-card' },
                   h('div', { className: 'cms-q-card-head' },
@@ -2459,54 +2745,73 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'cms-q-card-title' },
                         h('span', { style: { color: C.accent, display: 'inline-flex' } }, h(Icon, { name: 'layers', size: 12 })),
                         h('span', null, t('usageByModel'))),
-                      h('span', { className: 'cms-q-tag' }, String(usage.data.byModel.length))),
+                      h('span', { className: 'cms-q-tag cms-q-tag-fixed' }, String(usage.data.byModel.length))),
                     usage.data.byModel.map(item => {
                       const color = usageModelColors.get(routeKey(item))
                       return h('div', { key: routeKey(item), className: 'cms-q-urow', title: item.provider + '/' + item.model + ' · ' + usageBreakdownTitle(t, item.totals) },
                         h('div', { className: 'cms-q-urow-main' },
                           h('span', { className: 'cms-q-uleft' },
                             h('span', { className: 'cms-q-swatch', style: { background: color } }),
-                            h('span', { className: 'cms-q-uname' }, shortModelName(item))),
+                            h('span', { className: 'cms-q-uname' }, disambiguatedModelLabel(item, usageAllRoutes))),
                           h('span', { className: 'cms-q-umeta' },
                             h('span', { className: 'cms-q-utok' }, formatTokensCompact(item.totals.totalTokens)),
-                            item.share !== null ? h('span', { className: 'cms-q-tag' }, item.share + '%') : null)),
+                            item.share !== null ? h('span', { className: 'cms-q-tag cms-q-tag-fixed' }, item.share + '%') : null)),
                         item.share !== null ? h('div', { className: 'cms-q-sharebar', 'aria-hidden': true },
                           h('div', { className: 'cms-q-sharefill', style: { width: Math.max(2, item.share) + '%', background: color } })) : null)
                     })) : null,
 
                   (usage.data.autoReview?.calls || 0) > 0 ? h('div', { className: 'cms-q-card cms-q-card-review' },
                     h('div', { className: 'cms-q-card-head', title: usageBreakdownTitle(t, usage.data.autoReview.totals) },
-                      h('span', { className: 'cms-q-card-title' },
-                        h('span', { style: { color: C.warn, display: 'inline-flex' } }, h(Icon, { name: 'eye', size: 12 })),
-                        usage.data.autoReview.runningCount > 0 ? h('span', { className: 'cms-q-dot' }) : null,
-                        h('span', { style: { color: C.warn } }, t('usageAutoReview')),
-                        h('span', { className: 'cms-q-tag cms-q-tag-warn' }, t('usageAutoReviewCalls').replace('{count}', String(usage.data.autoReview.calls))),
-                        usage.data.autoReview.failedCount > 0 ? h('span', { className: 'cms-q-tag cms-q-tag-err' }, t('usageAutoReviewFailed').replace('{count}', String(usage.data.autoReview.failedCount))) : null),
-                      h('span', { className: 'cms-q-utok', style: { fontSize: '11.5px', fontVariantNumeric: 'tabular-nums' } },
-                        formatTokensCompact(usage.data.autoReview.totals.totalTokens))),
+                      h('div', { className: 'cms-q-urow-main' },
+                        h('span', { className: 'cms-q-card-title' },
+                          h('span', { style: { color: C.warn, display: 'inline-flex' } }, h(Icon, { name: 'eye', size: 12 })),
+                          usage.data.autoReview.runningCount > 0 ? h('span', { className: 'cms-q-dot' }) : null,
+                          h('span', { style: { color: C.warn } }, t('usageAutoReview'))),
+                        h('span', { className: 'cms-q-utok', style: { fontSize: '12px', fontVariantNumeric: 'tabular-nums' } },
+                          formatTokensCompact(usage.data.autoReview.totals.totalTokens))),
+                      h('div', { className: 'cms-q-urow-main', style: { fontSize: '11px', fontWeight: 400, color: C.muted, fontVariantNumeric: 'tabular-nums' } },
+                        h('span', { className: 'cms-q-inline-meta' },
+                          h('span', null, t('usageAutoReviewCalls').replace('{count}', String(usage.data.autoReview.calls))),
+                          usage.data.autoReview.fallbackCount > 0 ? h(React.Fragment, null,
+                            h('span', { className: 'cms-q-meta-sep' }, '·'),
+                            h('span', { className: 'cms-q-meta-warn' }, t('usageAutoReviewFallback').replace('{count}', String(usage.data.autoReview.fallbackCount)))) : null,
+                          usage.data.autoReview.failedCount > 0 ? h(React.Fragment, null,
+                            h('span', { className: 'cms-q-meta-sep' }, '·'),
+                            h('span', { className: 'cms-q-meta-err' }, t('usageAutoReviewFailed').replace('{count}', String(usage.data.autoReview.failedCount)))) : null),
+                        formatDurationCompact(usage.data.autoReview.durationMs)
+                          ? h('span', { className: 'cms-q-umeta' }, formatDurationCompact(usage.data.autoReview.durationMs)) : null)),
                     usage.data.autoReview.byModel.map(item =>
                       h('div', { key: routeKey(item), className: 'cms-q-urow', title: item.provider + '/' + item.model + ' · ' + usageBreakdownTitle(t, item.totals) },
                         h('div', { className: 'cms-q-urow-main' },
                           h('span', { className: 'cms-q-uleft' },
                             item.runningCount > 0 ? h('span', { className: 'cms-q-dot' }) : h('span', { className: 'cms-q-dot-idle' }),
-                            h('span', { className: 'cms-q-uname' }, shortModelName(item)),
-                            h('span', { className: 'cms-q-tag cms-q-tag-warn' }, t('usageAutoReviewCalls').replace('{count}', String(item.calls)))),
+                            h('span', { className: 'cms-q-uname' }, disambiguatedModelLabel(item, usageAllRoutes))),
                           h('span', { className: 'cms-q-umeta' },
-                            formatDurationCompact(item.durationMs) ? h('span', null, formatDurationCompact(item.durationMs)) : null,
-                            h('span', { className: 'cms-q-utok' }, formatTokensCompact(item.totals.totalTokens))))))) : null,
+                            h('span', { className: 'cms-q-utok' }, formatTokensCompact(item.totals.totalTokens)))),
+                        h('div', { className: 'cms-q-urow-sub' },
+                          h('span', { className: 'cms-q-inline-meta' },
+                            h('span', null, t('usageAutoReviewCalls').replace('{count}', String(item.calls))),
+                            item.fallbackCount > 0 ? h(React.Fragment, null,
+                              h('span', { className: 'cms-q-meta-sep' }, '·'),
+                              h('span', { className: 'cms-q-meta-warn' }, t('usageAutoReviewFallback').replace('{count}', String(item.fallbackCount)))) : null,
+                            item.failedCount > 0 ? h(React.Fragment, null,
+                              h('span', { className: 'cms-q-meta-sep' }, '·'),
+                              h('span', { className: 'cms-q-meta-err' }, t('usageAutoReviewFailed').replace('{count}', String(item.failedCount)))) : null),
+                          formatDurationCompact(item.durationMs)
+                            ? h('span', { className: 'cms-q-umeta' }, formatDurationCompact(item.durationMs)) : null)))) : null,
 
                   (usage.data.totals.all.totalTokens > 0 || usage.data.children.length > 0) ? h('div', { className: 'cms-q-card' },
                     h('div', { className: 'cms-q-card-head' },
                       h('span', { className: 'cms-q-card-title' },
                         h('span', { style: { color: C.ok, display: 'inline-flex' } }, h(Icon, { name: 'branch', size: 12 })),
                         h('span', null, t('usageMembers'))),
-                      h('span', { className: 'cms-q-tag' }, String(1 + usage.data.children.length))),
+                      h('span', { className: 'cms-q-tag cms-q-tag-fixed' }, String(1 + usage.data.children.length))),
                     h('div', { className: 'cms-q-urow', title: usageBreakdownTitle(t, usage.data.root.totals) },
                       h('div', { className: 'cms-q-urow-main' },
                         h('span', { className: 'cms-q-uleft' },
                           h('span', { className: usage.data.root.running ? 'cms-q-dot' : 'cms-q-dot-idle' }),
                           h('span', { className: 'cms-q-uname' }, t('usageRootRole')),
-                          usage.data.root.route ? h('span', { className: 'cms-q-tag', style: modelTagStyle(usageModelColors.get(routeKey(usage.data.root.route))) }, shortModelName(usage.data.root.route)) : null),
+                          usage.data.root.route ? h('span', { className: 'cms-q-tag', style: modelTagStyle(usageModelColors.get(routeKey(usage.data.root.route))) }, disambiguatedModelLabel(usage.data.root.route, usageAllRoutes)) : null),
                         h('span', { className: 'cms-q-umeta' },
                           formatDurationCompact(usage.data.root.durationMs) ? h('span', null, formatDurationCompact(usage.data.root.durationMs)) : null,
                           h('span', { className: 'cms-q-utok' }, formatTokensCompact(usage.data.root.totals.totalTokens))))),
@@ -2515,7 +2820,7 @@ window.__ModuleLoader__.load({
                       const modelColor = child.route ? usageModelColors.get(routeKey(child.route)) : undefined
                       const modelName = child.mode === 'external' ? t('usageExternal')
                         : child.failed ? t('usageReadFailed')
-                        : child.route ? shortModelName(child.route) : t('teamNoticeWaiting')
+                        : child.route ? disambiguatedModelLabel(child.route, usageAllRoutes) : t('teamNoticeWaiting')
                       return h('div', { key: child.id, className: 'cms-q-urow', title: (child.route ? child.route.provider + '/' + child.route.model + ' · ' : '') + usageBreakdownTitle(t, child.totals) },
                         h('div', { className: 'cms-q-urow-main' },
                           h('span', { className: 'cms-q-uleft' },
@@ -2725,7 +3030,7 @@ window.__ModuleLoader__.load({
       const titleId = useId()
       const modelRef = useRef(null)
       const modelHelpId = useId()
-      const activeText = saved.autoReviewMode === 'session'
+      const activeBase = saved.autoReviewMode === 'session'
         ? t('autoReviewModeSession')
         : saved.autoReviewMode === 'subagent'
           ? (nativeDef.routingEnabled
@@ -2734,6 +3039,15 @@ window.__ModuleLoader__.load({
           : (saved.autoReviewProvider && saved.autoReviewModel
             ? saved.autoReviewProvider + '/' + saved.autoReviewModel
             : t('autoReviewCustomFallback'))
+      const activeParts = [activeBase]
+      if (saved.autoReviewReasoningEffort) activeParts.push(t('reasoningEffortActive').replace('{effort}', saved.autoReviewReasoningEffort))
+      if (!saved.autoReviewFallback) activeParts.push(t('autoReviewFallbackOffTag'))
+      const activeText = activeParts.join(' · ')
+      const targetRoute = value.autoReviewMode === 'custom' && value.autoReviewProvider && value.autoReviewModel
+        ? { provider: value.autoReviewProvider, model: value.autoReviewModel }
+        : value.autoReviewMode === 'subagent' && nativeDef.routingEnabled
+          ? { provider: nativeDef.defaultProvider, model: nativeDef.defaultModel }
+          : null
       const submit = () => {
         if (blocked) return
         if (value.autoReviewMode === 'custom'
@@ -2748,10 +3062,17 @@ window.__ModuleLoader__.load({
         }
       }
       const changeMode = mode => {
-        editor.change({ ...value, autoReviewMode: mode })
+        const nextRoute = mode === 'custom' && value.autoReviewProvider && value.autoReviewModel
+          ? { provider: value.autoReviewProvider, model: value.autoReviewModel }
+          : mode === 'subagent' && nativeDef.routingEnabled
+            ? { provider: nativeDef.defaultProvider, model: nativeDef.defaultModel }
+            : null
+        const nextEffort = compatibleEffort(catalog, nextRoute, value.autoReviewReasoningEffort)
+        editor.change({ ...value, autoReviewMode: mode, autoReviewReasoningEffort: nextEffort })
       }
       const changeRoute = route => {
-        editor.change({ ...value, autoReviewProvider: route.provider, autoReviewModel: route.model })
+        const nextEffort = compatibleEffort(catalog, route, value.autoReviewReasoningEffort)
+        editor.change({ ...value, autoReviewProvider: route.provider, autoReviewModel: route.model, autoReviewReasoningEffort: nextEffort })
       }
       return h(Card, { title: t('autoReviewCardTitle'), titleId, hint: t('autoReviewCardHint'), icon: 'shieldCheck', accent: C.warn, headingLevel: 'h3' },
         missing ? h(Note, { icon: 'info' }, t('unavailable')) : null,
@@ -2768,6 +3089,19 @@ window.__ModuleLoader__.load({
               value: { provider: value.autoReviewProvider, model: value.autoReviewModel },
               disabled: blocked, onChange: changeRoute, invalid: editor.invalid, describedBy: modelHelpId, selectRef: modelRef })
             : null,
+          h(ReasoningSelect, {
+            t, catalog, route: targetRoute, value: value.autoReviewReasoningEffort, disabled: blocked,
+            onChange: effort => { editor.change({ ...value, autoReviewReasoningEffort: effort }) },
+            label: t('autoReviewReasoningLabel'),
+            hint: t('autoReviewReasoningHint'),
+          }),
+          h(Toggle, {
+            label: t('autoReviewFallbackLabel'),
+            hint: t('autoReviewFallbackHint'),
+            checked: value.autoReviewFallback,
+            disabled: blocked,
+            onChange: enabled => { editor.change({ ...value, autoReviewFallback: enabled }) },
+          }),
           h('span', { id: modelHelpId, role: 'status', className: 'cms-field-error', hidden: !editor.invalid }, editor.invalid ? t('needModel') : ''),
           h(EditorFooter, { editor, t, disabled: blocked }),
         ),
@@ -2916,7 +3250,7 @@ window.__ModuleLoader__.load({
           h('section', { 'aria-labelledby': modelsTitleId },
             h('h2', { style: S.groupTitle, id: modelsTitleId }, t('workerSettings')),
             h('div', { style: S.card },
-              h(GlobalSection, { scope: nativeScope, snap: nativeSnap, t, catalog, blocked: nativeBlocked, missing: nativeMissing, setBusy: busy }),
+              h(GlobalSection, { scope: nativeScope, snap: nativeSnap, pluginScope, pluginSnap, t, catalog, blocked: nativeBlocked, pluginBlocked, missing: nativeMissing, pluginMissing, setBusy: busy }),
               h(AllowlistSection, { scope: nativeScope, snap: nativeSnap, t, catalog, blocked: nativeBlocked, missing: nativeMissing, setBusy: busy }))),
           h('section', null,
             h('h2', { style: S.groupTitle }, t('autoReviewSectionTitle')),

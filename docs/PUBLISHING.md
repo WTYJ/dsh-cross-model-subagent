@@ -11,7 +11,7 @@
 node scripts/release.mjs --check
 
 # 发布新版本（支持 patch / minor / major / 指定语义化版本号）
-node scripts/release.mjs 1.2.0 --push
+node scripts/release.mjs 1.4.0 --push
 ```
 
 在未安装全局 Node 的桌面端环境中，可通过 DSH 自带的 Electron Node 模式运行：
@@ -30,15 +30,15 @@ node scripts/prepare-preview.mjs
 
 ## 2. 用户安装与更新
 
-**首次安装**使用固定到完整 40 位发布提交的 Git 地址（以 `v1.2.0` 为例，安装其他版本时替换为对应提交号）：
+**首次安装**使用固定到完整 40 位发布提交的 Git 地址（以 `v1.4.0` 为例，安装其他版本时替换为对应提交号）：
 
 ```sh
-dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#2688f2adc16d86b9d9c8c1c072804cf67654b045
+dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#3ed3339b1a6341d9951c8bfb3130144eee04b91d
 ```
 
 或在 DSH **Plugins → Add plugin** 中填入同一个地址。
 
-**后续更新**：打开「模型分工」设置页底部的「版本与更新」，页面自动读取仓库最新提交与版本号；检测到新版本后点击「安装 vX」。安装、回滚与重启提示全部由 DSH `pluginManager.updateBundle` 负责，目标自动固定到校验过的 40 位提交号。
+**后续更新**：打开侧栏「模型分工」设置页底部（或插件详情页底部「关于与更新」）的「版本与更新」，页面自动读取仓库最新提交与版本号；检测到新版本后点击「安装 vX」。安装、回滚与重启提示全部由 DSH `pluginManager.updateBundle` 负责，目标自动固定到校验过的 40 位提交号。
 
 ## 3. 迁移旧包名或本地链接安装
 
@@ -52,7 +52,7 @@ dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#2688f2adc16d
 
 ## 4. Host 路由与安全边界
 
-- **更新路由** `POST /model-delegation/update`：仅接受 `check` 与 `apply` 两种动作，请求体上限 8 KiB，拒绝跨源请求。
+- **更新路由** `POST /model-delegation/update`：通过 DSH 0.3 `webServer` 注册为 `auth: 'required'`，仅接受 `check` 与 `apply` 两种动作，请求体上限 8 KiB，拒绝跨源请求。
   - `check` 读取远端最新提交及该提交下的 `package.json`（10 分钟 Host 缓存；GitHub REST API 限流时自动回退至浅克隆 Git 检查）。
-  - `apply` 通过 DSH `connection` 校验所有者（`owner`）权限，仅接受校验过的版本号与本仓库 40 位固定提交号，交由 `pluginManager.updateBundle` 执行，不直接改写 Profile 文件。
-- **状态与观测路由** `/model-delegation/status`、`/model-delegation/team-models`、`/model-delegation/usage`：通过 DSH 0.3 `webServer` 注册为 `auth: 'required'`，仅允许已通过鉴权的 `owner` Peer 访问，并在单次请求中设 5 秒超时与连接断开自动取消。
+  - `apply` 优先校验 DSH 0.3 WebServer 解析的 `peer.principal.kind === 'owner'`（兼容旧环境时回退至 `connection.admit`），仅接受校验过的版本号与本仓库 40 位固定提交号，交由 `pluginManager.updateBundle` 执行，不直接改写 Profile 文件。
+- **状态与观测路由** `/model-delegation/status`、`/model-delegation/team-models`、`/model-delegation/usage`：通过 DSH 0.3 `webServer` 注册为 `auth: 'required'`，仅允许已通过鉴权的 `owner` Peer 访问，并在单次请求中设 5 秒超时与连接断开自动取消；其中 `/usage` 同时聚合当前运行期间内存记录的自动审查调用统计（`autoReview`）。

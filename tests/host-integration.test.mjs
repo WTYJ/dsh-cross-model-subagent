@@ -54,13 +54,27 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
   let nextStreamFactory = null
   const llmService = {
     listProviders: () => [{ id: 'gpt', name: 'GPT' }, { id: 'ds', name: 'DS' }],
-    listModels: async provider => provider === 'ds' ? [{ id: 'A' }, { id: 'B' }] : [{ id: 'parent' }],
+    listModels: async provider => provider === 'ds'
+      ? [
+        { id: 'A', reasoning: { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'high' }], defaultEffort: 'high' } },
+        { id: 'B', reasoning: { efforts: [{ id: 'low' }, { id: 'medium' }], defaultEffort: 'medium' } },
+      ]
+      : [{ id: 'parent', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'high' } }],
+    resolveModelInfo: async (provider, model) => {
+      if (provider === 'ds' && model === 'A') return { id: 'A', reasoning: { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'high' }], defaultEffort: 'high' } }
+      if (provider === 'ds' && model === 'B') return { id: 'B', reasoning: { efforts: [{ id: 'low' }, { id: 'medium' }], defaultEffort: 'medium' } }
+      if (provider === 'gpt' && model === 'parent') return { id: 'parent', reasoning: { efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'high' } }
+      return null
+    },
     resolveCallConfig: async (route, signal) => { signal?.throwIfAborted(); preflights.push({ ...route }); return route },
     stream(options) {
       return rootCtx.waterfall(llmService, 'llm/stream', options, () => {
         llmStreams.push(options)
         if (nextStreamFactory) return nextStreamFactory(options)
-        return (async function* () { yield { type: 'finish', reason: { kind: 'stop' } } })()
+        return (async function* () {
+          yield { type: 'text-delta', index: 0, text: '{"risk":"low","decision":"allow"}' }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        })()
       })
     },
   }
@@ -525,7 +539,9 @@ test('llm/stream routes purpose=auto-review according to autoReviewMode without 
   const exec = { agent: f.existing, signal: new AbortController().signal }
   const subRes = await configure.execute({ autoReviewMode: 'subagent' }, exec)
   assert.equal(subRes.ok, true)
-  assert.deepEqual(subRes.autoReview, { mode: 'subagent', route: { provider: 'ds', model: 'A' }, fallback: false })
+  assert.deepEqual(subRes.autoReview, {
+    mode: 'subagent', route: { provider: 'ds', model: 'A' }, fallback: false, reasoningEffort: null, fallbackToSession: true,
+  })
   await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
   assert.equal(f.llmStreams.at(-1).provider, 'ds')
   assert.equal(f.llmStreams.at(-1).model, 'A')
@@ -535,15 +551,25 @@ test('llm/stream routes purpose=auto-review according to autoReviewMode without 
   assert.equal(f.llmStreams.at(-1).provider, 'gpt')
   assert.equal(f.llmStreams.at(-1).model, 'parent')
 
-  // 4. Custom dedicated review model (`ds/B`).
-  const customRes = await configure.execute({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'B' }, exec)
+  // 4. Custom dedicated review model (`ds/B`) + reasoningEffort (`low`).
+  const customRes = await configure.execute({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'B', autoReviewReasoningEffort: 'low' }, exec)
   assert.equal(customRes.ok, true)
-  assert.deepEqual(customRes.autoReview, { mode: 'custom', route: { provider: 'ds', model: 'B' }, fallback: false })
+  assert.deepEqual(customRes.autoReview, {
+    mode: 'custom', route: { provider: 'ds', model: 'B' }, fallback: false, reasoningEffort: 'low', fallbackToSession: true,
+  })
   await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
   assert.equal(f.llmStreams.at(-1).provider, 'ds')
   assert.equal(f.llmStreams.at(-1).model, 'B')
+  assert.equal(f.llmStreams.at(-1).reasoningEffort, 'low')
 
-  // 5. Missing/unavailable provider safely falls back to the session model instead of breaking review.
+  // 4b. Unsupported review effort (`off` on `ds/B`, which only supports `low`/`medium`) is omitted safely.
+  f.config.autoReviewReasoningEffort = 'off'
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
+  assert.equal(f.llmStreams.at(-1).provider, 'ds')
+  assert.equal(f.llmStreams.at(-1).model, 'B')
+  assert.equal(f.llmStreams.at(-1).reasoningEffort, undefined)
+
+  // 5. Missing/unavailable provider safely falls back to the session model when autoReviewFallback is enabled.
   f.config.autoReviewProvider = 'offline-provider'
   f.config.autoReviewModel = 'ghost'
   await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
@@ -561,6 +587,7 @@ test('llm/stream taps auto-review usage once per call across session and routed 
       yield { type: 'usage', usage: { inputTokens: 300, cacheReadTokens: 100, outputTokens: 40 } }
       throw new Error('review transport failure')
     }
+    yield { type: 'text-delta', index: 0, text: '{"risk":"low","decision":"allow"}' }
     yield { type: 'usage', usage: { inputTokens: 500, cacheReadTokens: 200, cacheWriteTokens: 50, outputTokens: 60 } }
     yield { type: 'finish', reason: { kind: 'stop' } }
   })())
@@ -572,10 +599,11 @@ test('llm/stream taps auto-review usage once per call across session and routed 
   f.config.autoReviewMode = 'subagent'
   await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
 
-  // 3. Rewritten custom-mode auto-review (`ds/B`) that throws still records partial usage + failedCount.
+  // 3. With autoReviewFallback=false, a throwing custom review model (`ds/B`) fails strictly without calling the session model.
   f.config.autoReviewMode = 'custom'
   f.config.autoReviewProvider = 'ds'
   f.config.autoReviewModel = 'B'
+  f.config.autoReviewFallback = false
   await assert.rejects(
     drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] }))),
     /review transport failure/,
@@ -605,6 +633,7 @@ test('llm/stream taps auto-review usage once per call across session and routed 
   assert.equal(body.autoReview.calls, 3)
   assert.equal(body.autoReview.runningCount, 0)
   assert.equal(body.autoReview.failedCount, 1)
+  assert.equal(body.autoReview.fallbackCount, 0)
   // Two successful calls (500+200+50+60 = 810 each) + one failed call (300+100+40 = 440) = 2060 total.
   assert.equal(body.autoReview.totals.totalTokens, 2060)
   assert.equal(body.autoReview.totals.effectiveTokens, 1560)
@@ -617,4 +646,127 @@ test('llm/stream taps auto-review usage once per call across session and routed 
   assert.equal(byKey.get('ds/B').calls, 1)
   assert.equal(byKey.get('ds/B').failedCount, 1)
   assert.equal(byKey.get('ds/B').totals.totalTokens, 440)
+})
+
+test('autoReviewFallback=true recovers from runtime errors and invalid JSON via session model, and respects user abort', async t => {
+  const f = await fixture({ withWebServer: true })
+  t.after(() => f.rootCtx.fiber.dispose())
+  const collect = async iter => { const out = []; for await (const ch of iter) out.push(ch); return out }
+
+  f.config.autoReviewMode = 'custom'
+  f.config.autoReviewProvider = 'ds'
+  f.config.autoReviewModel = 'B'
+  f.config.autoReviewFallback = true
+
+  // 1. Routed model throws at runtime -> falls back to session model (`gpt/parent`).
+  f.setStreamFactory(options => (async function* () {
+    if (options.model === 'B') {
+      yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 10 } }
+      throw new Error('429 rate limited')
+    }
+    yield { type: 'text-delta', index: 0, text: '{"risk":"low","decision":"allow"}' }
+    yield { type: 'usage', usage: { inputTokens: 400, outputTokens: 20 } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })())
+  const chunks1 = await collect(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
+  assert.equal(chunks1.some(c => c.type === 'text-delta' && c.text.includes('"allow"')), true)
+  assert.equal(f.llmStreams.at(-1).provider, 'gpt')
+  assert.equal(f.llmStreams.at(-1).model, 'parent')
+
+  // 2. Routed model emits malformed non-JSON text -> falls back to session model.
+  f.setStreamFactory(options => (async function* () {
+    if (options.model === 'B') {
+      yield { type: 'text-delta', index: 0, text: 'Looks completely fine to me!' }
+      yield { type: 'usage', usage: { inputTokens: 150, outputTokens: 15 } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    yield { type: 'text-delta', index: 0, text: '{"risk":"high","decision":"deny","reason":"unsafe"}' }
+    yield { type: 'usage', usage: { inputTokens: 450, outputTokens: 25 } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })())
+  const chunks2 = await collect(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
+  assert.equal(chunks2.some(c => c.type === 'text-delta' && c.text.includes('"deny"')), true)
+  assert.equal(f.llmStreams.at(-1).model, 'parent')
+
+  // 3. User-aborted request never falls back to the main model.
+  const abortController = new AbortController()
+  const countBeforeAbort = f.llmStreams.length
+  f.setStreamFactory(options => (async function* () {
+    abortController.abort(new Error('user stopped'))
+    throw new Error('aborted by caller')
+  })())
+  await assert.rejects(
+    collect(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', signal: abortController.signal, messages: [] }))),
+    /aborted by caller/,
+  )
+  assert.equal(f.llmStreams.length, countBeforeAbort + 1, 'aborted call must not invoke fallback')
+
+  // Verify /usage reflects fallbackCount=2 and failedCount=3 (2 fallbacks + 1 abort).
+  const usageRoute = f.routes.get('/model-delegation/usage')
+  let body = null
+  const req = Object.assign(new EventEmitter(), { method: 'GET', url: '/model-delegation/usage?sessionId=existing', headers: { host: '127.0.0.1:4242' } })
+  const res = Object.assign(new EventEmitter(), { writeHead() {}, end(t) { body = JSON.parse(t) } })
+  await usageRoute.handler(req, res, { principal: { kind: 'owner' } })
+  assert.equal(body.autoReview.fallbackCount, 2)
+  assert.equal(body.autoReview.failedCount, 3)
+  assert.equal(body.autoReview.calls, 5)
+})
+
+test('agent/created applies defaultReasoningEffort only to ordinary fresh non-fork subagents', async t => {
+  const f = await fixture()
+  t.after(() => f.rootCtx.fiber.dispose())
+
+  f.config.defaultReasoningEffort = 'low'
+
+  const makeChild = ({ id, route = { provider: 'ds', model: 'A' }, isSeeded = false, explicitEffort = undefined, parentSession = 'existing' }) => {
+    const selections = []
+    return {
+      id,
+      options: { provider: route.provider, model: route.model, ...(explicitEffort !== undefined ? { reasoningEffort: explicitEffort } : {}) },
+      session: {
+        header: { id, origin: 'subagent', parentSession, ...(isSeeded ? { isSeeded: true } : {}) },
+        firstLiveSeq: 0,
+        snapshotEvents: () => [],
+        ownEvents: () => [],
+      },
+      model: {
+        current: () => ({ ...route }),
+        select: sel => selections.push(sel),
+      },
+      selections,
+    }
+  }
+
+  // 1. Fresh ordinary subagent using native default (`ds/A`) receives `low` effort.
+  const normalChild = makeChild({ id: 'child-1' })
+  await f.rootCtx.serial('agent/created', { agent: normalChild, source: 'create' })
+  assert.deepEqual(normalChild.selections, [{ provider: 'ds', model: 'A', reasoningEffort: 'low' }])
+
+  // 2. Seeded `subagent_fork` child is NEVER modified.
+  const forkChild = makeChild({ id: 'child-fork', isSeeded: true })
+  await f.rootCtx.serial('agent/created', { agent: forkChild, source: 'create' })
+  assert.deepEqual(forkChild.selections, [])
+
+  // 3. Explicit agent-chosen `reasoningEffort` is NEVER overwritten.
+  const explicitChild = makeChild({ id: 'child-explicit', explicitEffort: 'high' })
+  await f.rootCtx.serial('agent/created', { agent: explicitChild, source: 'create' })
+  assert.deepEqual(explicitChild.selections, [])
+
+  // 4. Child explicitly delegated to a different model (`ds/B`) than native default (`ds/A`) is NOT overwritten.
+  const otherModelChild = makeChild({ id: 'child-other', route: { provider: 'ds', model: 'B' } })
+  await f.rootCtx.serial('agent/created', { agent: otherModelChild, source: 'create' })
+  assert.deepEqual(otherModelChild.selections, [])
+
+  // 5. Unsupported effort for the target model is safely skipped.
+  f.config.defaultReasoningEffort = 'ultra-nonexistent'
+  const unsupportedChild = makeChild({ id: 'child-unsupported' })
+  await f.rootCtx.serial('agent/created', { agent: unsupportedChild, source: 'create' })
+  assert.deepEqual(unsupportedChild.selections, [])
+
+  // 6. Resumed subagent (`source: 'resume'`) is untouched.
+  f.config.defaultReasoningEffort = 'low'
+  const resumedChild = makeChild({ id: 'child-resume' })
+  await f.rootCtx.serial('agent/created', { agent: resumedChild, source: 'resume' })
+  assert.deepEqual(resumedChild.selections, [])
 })

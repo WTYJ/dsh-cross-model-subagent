@@ -5,11 +5,11 @@ A native-synced model delegation control center and observatory for DSH 0.3+: le
 ## Quick Tour
 
 - **Chat Composer Quick Entry**: In any root conversation, click **`Subagent: …`** (or highlighted **`Team · …`** when Agent Teams is enabled) next to the model selector to open a fixed-size dual-tab popover:
-  - **Quick settings**: Switch the default Subagent model (auto-enabling Agent Teams for the session when a concrete model is chosen), switch the Auto Review model, toggle agent model selection, and toggle session Agent Teams in place.
+  - **Quick settings**: Switch the default Subagent model and reasoning effort (auto-enabling Agent Teams when a concrete model is chosen), switch the Auto Review model, review reasoning effort, and fallback-to-main toggle, plus toggle agent model selection and session Agent Teams in place.
   - **Session usage**: Inspect the full session’s main-vs-subagent token offload bar, total & uncached (excl. cache read) offload share, per-model breakdown, Auto Review call count & token usage, and per-member status, duration, and 4-bucket token tooltips.
 - **Full Control Center**: Open **Model delegation** in the sidebar (or click **Open settings** at the top right of this page) with a one-click **← Back to conversation** button:
   - **Subagent models**: Directly edits DSH’s native `subagent-model-selection-settings` (`defaultModel`, `enabled`, `allowedModels`), staying 100% synced with **Plugins → Subagent**.
-  - **Auto review model**: When a session uses DSH’s experimental Auto Review permission preset, route pre-tool review requests to the session model, the default Subagent model, or a dedicated review model.
+  - **Auto review model**: When a session uses DSH’s experimental Auto Review permission preset, route pre-tool review requests to the session model, the default Subagent model, or a dedicated review model, with configurable review reasoning effort and an automatic fallback-to-main-model toggle on failure.
   - **Subagent limits**: Directly edits DSH’s native `subagent` recursion depth and parallelism limits with one-click reset.
   - **Agent Teams**: Configure automatic teamwork for new root sessions, toggle existing sessions via DSH’s official `agentTeams` API, and manage the draggable **Agent teamwork started** model notice (drag header to reposition, double-click to reset).
   - **Observatory**: Inspect any active or historical root session across multi-level subagent trees (`L2` indentation & `Cross-model` badges), deduplicated identically to DSH’s native token meter and excluding inherited `subagent_fork` prefixes.

@@ -13,18 +13,29 @@ function readField(value) {
 
 export const AUTO_REVIEW_MODES = ['session', 'subagent', 'custom']
 
+export function normalizeEffort(value) {
+  if (value === undefined || value === null || value === '') return ''
+  if (typeof value !== 'string') throw new Error('Reasoning effort must be a string (or empty to reset to default).')
+  return value.trim()
+}
+
 export function snapshotSettings(config) {
   const rawMode = readField(config?.autoReviewMode)
   const autoReviewMode = AUTO_REVIEW_MODES.includes(rawMode) ? rawMode : 'session'
   const rawProvider = readField(config?.autoReviewProvider)
   const rawModel = readField(config?.autoReviewModel)
+  const rawDefaultEffort = readField(config?.defaultReasoningEffort)
+  const rawReviewEffort = readField(config?.autoReviewReasoningEffort)
   return {
     forceAgentTeams: readField(config?.forceAgentTeams) === true,
     muteTeamNotice: readField(config?.muteTeamNotice) === true,
     showComposerShortcut: readField(config?.showComposerShortcut) !== false,
+    defaultReasoningEffort: typeof rawDefaultEffort === 'string' ? rawDefaultEffort.trim() : '',
     autoReviewMode,
     autoReviewProvider: typeof rawProvider === 'string' ? rawProvider.trim() : '',
     autoReviewModel: typeof rawModel === 'string' ? rawModel.trim() : '',
+    autoReviewReasoningEffort: typeof rawReviewEffort === 'string' ? rawReviewEffort.trim() : '',
+    autoReviewFallback: readField(config?.autoReviewFallback) !== false,
   }
 }
 
@@ -45,9 +56,15 @@ export function resolveAutoReviewRoute(settings, nativeDefaultRoute) {
   return { mode: 'custom', route: null, fallback: true }
 }
 
-export function buildAutoReviewOps({ autoReviewMode, autoReviewProvider, autoReviewModel }) {
+export function buildSubagentEffortOps(defaultReasoningEffort) {
+  if (defaultReasoningEffort === undefined) return []
+  return [{ op: 'set', path: ['defaultReasoningEffort'], value: normalizeEffort(defaultReasoningEffort) }]
+}
+
+export function buildAutoReviewOps({ autoReviewMode, autoReviewProvider, autoReviewModel, autoReviewReasoningEffort, autoReviewFallback }) {
   const ops = []
-  if (autoReviewMode === undefined && autoReviewProvider === undefined && autoReviewModel === undefined) return ops
+  if (autoReviewMode === undefined && autoReviewProvider === undefined && autoReviewModel === undefined
+    && autoReviewReasoningEffort === undefined && autoReviewFallback === undefined) return ops
   if (autoReviewMode !== undefined && !AUTO_REVIEW_MODES.includes(autoReviewMode)) {
     throw new Error('autoReviewMode must be session, subagent, or custom.')
   }
@@ -58,19 +75,109 @@ export function buildAutoReviewOps({ autoReviewMode, autoReviewProvider, autoRev
       { op: 'set', path: ['autoReviewProvider'], value: route.provider },
       { op: 'set', path: ['autoReviewModel'], value: route.model },
     )
-    return ops
+  } else {
+    if (autoReviewMode !== undefined) {
+      ops.push({ op: 'set', path: ['autoReviewMode'], value: autoReviewMode })
+    }
+    if (autoReviewProvider !== undefined || autoReviewModel !== undefined) {
+      const route = checkedRoute(autoReviewProvider, autoReviewModel)
+      ops.push(
+        { op: 'set', path: ['autoReviewProvider'], value: route.provider },
+        { op: 'set', path: ['autoReviewModel'], value: route.model },
+      )
+    }
   }
-  if (autoReviewMode !== undefined) {
-    ops.push({ op: 'set', path: ['autoReviewMode'], value: autoReviewMode })
+  if (autoReviewReasoningEffort !== undefined) {
+    ops.push({ op: 'set', path: ['autoReviewReasoningEffort'], value: normalizeEffort(autoReviewReasoningEffort) })
   }
-  if (autoReviewProvider !== undefined || autoReviewModel !== undefined) {
-    const route = checkedRoute(autoReviewProvider, autoReviewModel)
-    ops.push(
-      { op: 'set', path: ['autoReviewProvider'], value: route.provider },
-      { op: 'set', path: ['autoReviewModel'], value: route.model },
-    )
+  if (autoReviewFallback !== undefined) {
+    if (typeof autoReviewFallback !== 'boolean') throw new Error('autoReviewFallback must be a boolean.')
+    ops.push({ op: 'set', path: ['autoReviewFallback'], value: autoReviewFallback })
   }
   return ops
+}
+
+function topLevelJsonMemberCount(text) {
+  const stripped = text.replace(/"(?:\\.|[^"\\])*"/gs, '')
+  let depth = 0
+  let count = 0
+  for (const ch of stripped) {
+    if (ch === '{' || ch === '[') depth += 1
+    else if (ch === '}' || ch === ']') depth -= 1
+    else if (ch === ':' && depth === 1) count += 1
+  }
+  return count
+}
+
+/** Match DSH `@deepseek-ai/dsh-experimental-auto-review`'s closed JSON protocol. */
+export function isValidAutoReviewDecisionText(text) {
+  if (typeof text !== 'string' || !text.trim()) return false
+  let value
+  try { value = JSON.parse(text) } catch { return false }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const keys = Object.keys(value)
+  if (topLevelJsonMemberCount(text) !== keys.length) return false
+  const { risk, decision } = value
+  if (keys.length === 2 && decision === 'allow' && (risk === 'low' || risk === 'medium')) return true
+  if (keys.length === 2 && decision === 'deny' && (risk === 'medium' || risk === 'high')) return true
+  if (keys.length === 3 && decision === 'deny' && (risk === 'medium' || risk === 'high')
+    && Object.hasOwn(value, 'reason') && typeof value.reason === 'string') return true
+  return false
+}
+
+/**
+ * Validate buffered chunks emitted by an `auto-review` stream against DSH's
+ * `readDecision()` contract so a broken/misbehaving routed model can cleanly
+ * fall back to the session's main model when fallback is enabled.
+ */
+export function inspectAutoReviewStreamChunks(chunks) {
+  let finished = false
+  let finishKind = null
+  let trailingAfterFinish = false
+  const partials = new Map()
+  const order = []
+  const ensure = (index, blockType) => {
+    const key = index ?? 0
+    let p = partials.get(key)
+    if (!p) {
+      p = { blockType, text: '', block: null }
+      partials.set(key, p)
+      order.push(key)
+    }
+    return p
+  }
+  for (const chunk of chunks) {
+    if (!chunk || typeof chunk !== 'object') continue
+    if (finished) { trailingAfterFinish = true; break }
+    if (chunk.type === 'block-start') ensure(chunk.index, chunk.blockType)
+    else if (chunk.type === 'text-delta') {
+      const p = ensure(chunk.index, 'text')
+      if (!p.block && typeof chunk.text === 'string') p.text += chunk.text
+    } else if (chunk.type === 'reasoning-delta') {
+      const p = ensure(chunk.index, 'reasoning')
+      if (!p.block && typeof chunk.text === 'string') p.text += chunk.text
+    } else if (chunk.type === 'tool-call-delta') {
+      ensure(chunk.index, 'tool-call')
+    } else if (chunk.type === 'block-end' && chunk.block) {
+      const p = ensure(chunk.index, chunk.block.type)
+      if (!p.block) p.block = chunk.block
+    } else if (chunk.type === 'finish') {
+      finished = true
+      finishKind = chunk.reason?.kind ?? null
+    }
+  }
+  if (!finished) return { ok: false, reason: 'missing-finish' }
+  if (trailingAfterFinish) return { ok: false, reason: 'trailing-after-finish' }
+  if (finishKind !== 'stop') return { ok: false, reason: `finish-${finishKind || 'unknown'}` }
+  const blocks = order.map(key => {
+    const p = partials.get(key)
+    return p.block ?? { type: p.blockType, text: p.text }
+  })
+  const final = blocks.at(-1)
+  if (!final || final.type !== 'text') return { ok: false, reason: 'missing-text-decision' }
+  if (blocks.slice(0, -1).some(b => b.type !== 'reasoning')) return { ok: false, reason: 'unexpected-block-type' }
+  if (!isValidAutoReviewDecisionText(final.text)) return { ok: false, reason: 'invalid-decision-json' }
+  return { ok: true, reason: null }
 }
 
 export function checkedRoute(provider, model) {

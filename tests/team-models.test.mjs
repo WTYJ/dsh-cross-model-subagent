@@ -268,7 +268,7 @@ test('createAutoReviewTracker tracks live, completed, failed calls and aggregate
   finish2({ usage: { inputTokens: 400, outputTokens: 40 }, ok: true, now: 5000 })
 
   const finish3 = tracker.begin('child-1', model('gpt', 'fallback'), 6000)
-  finish3({ usage: null, ok: false, now: 6500 })
+  finish3({ usage: null, ok: false, fallback: true, now: 6500 })
 
   const rootEvents = [
     request(model('gpt', 'main')),
@@ -294,6 +294,7 @@ test('createAutoReviewTracker tracks live, completed, failed calls and aggregate
   assert.equal(usage.autoReview.calls, 3)
   assert.equal(usage.autoReview.runningCount, 0)
   assert.equal(usage.autoReview.failedCount, 1)
+  assert.equal(usage.autoReview.fallbackCount, 1)
   assert.equal(usage.autoReview.durationMs, 3500)
   assert.equal(usage.autoReview.totals.totalTokens, 1590)
   assert.equal(usage.autoReview.totals.effectiveTokens, 1390)
@@ -303,6 +304,7 @@ test('createAutoReviewTracker tracks live, completed, failed calls and aggregate
   assert.equal(usage.autoReview.byModel[0].totals.totalTokens, 1590)
   assert.equal(usage.autoReview.byModel[1].model, 'fallback')
   assert.equal(usage.autoReview.byModel[1].failedCount, 1)
+  assert.equal(usage.autoReview.byModel[1].fallbackCount, 1)
 
   // LRU eviction caps stored sessions at maxSessions=2.
   tracker.begin('third', model('ds', 'review-fast'), 8000)({ usage: { inputTokens: 10, outputTokens: 5 }, ok: true, now: 8100 })

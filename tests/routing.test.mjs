@@ -2,14 +2,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   snapshotSettings,
+  normalizeEffort,
   checkedRoute,
   checkedRoutes,
   resolveNativeDefault,
   resolveAutoReviewRoute,
   buildDefaultModelOps,
+  buildSubagentEffortOps,
   buildAllowlistOps,
   buildLimitsOps,
   buildAutoReviewOps,
+  isValidAutoReviewDecisionText,
+  inspectAutoReviewStreamChunks,
 } from '../routing.js'
 
 test('snapshotSettings reads volatile plugin preferences and ignores legacy fields', () => {
@@ -30,9 +34,12 @@ test('snapshotSettings reads volatile plugin preferences and ignores legacy fiel
     forceAgentTeams: false,
     muteTeamNotice: true,
     showComposerShortcut: true,
+    defaultReasoningEffort: '',
     autoReviewMode: 'session',
     autoReviewProvider: '',
     autoReviewModel: '',
+    autoReviewReasoningEffort: '',
+    autoReviewFallback: true,
   })
   force = true
   mute = false
@@ -41,18 +48,32 @@ test('snapshotSettings reads volatile plugin preferences and ignores legacy fiel
     forceAgentTeams: true,
     muteTeamNotice: false,
     showComposerShortcut: false,
+    defaultReasoningEffort: '',
     autoReviewMode: 'session',
     autoReviewProvider: '',
     autoReviewModel: '',
+    autoReviewReasoningEffort: '',
+    autoReviewFallback: true,
   })
   assert.equal(snapshotSettings({}).showComposerShortcut, true, 'shortcut defaults to enabled when omitted')
-  assert.deepEqual(snapshotSettings({ autoReviewMode: 'custom', autoReviewProvider: ' ds ', autoReviewModel: ' flash ' }), {
+  assert.equal(snapshotSettings({}).autoReviewFallback, true, 'autoReviewFallback defaults to true when omitted')
+  assert.deepEqual(snapshotSettings({
+    defaultReasoningEffort: ' low ',
+    autoReviewMode: 'custom',
+    autoReviewProvider: ' ds ',
+    autoReviewModel: ' flash ',
+    autoReviewReasoningEffort: ' off ',
+    autoReviewFallback: false,
+  }), {
     forceAgentTeams: false,
     muteTeamNotice: false,
     showComposerShortcut: true,
+    defaultReasoningEffort: 'low',
     autoReviewMode: 'custom',
     autoReviewProvider: 'ds',
     autoReviewModel: 'flash',
+    autoReviewReasoningEffort: 'off',
+    autoReviewFallback: false,
   })
 })
 
@@ -141,4 +162,49 @@ test('resolveAutoReviewRoute and buildAutoReviewOps handle session, subagent, an
   ])
   assert.throws(() => buildAutoReviewOps({ autoReviewMode: 'bogus' }), /autoReviewMode/)
   assert.throws(() => buildAutoReviewOps({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: '' }), /requires both/)
+  assert.deepEqual(buildAutoReviewOps({ autoReviewReasoningEffort: ' low ', autoReviewFallback: false }), [
+    { op: 'set', path: ['autoReviewReasoningEffort'], value: 'low' },
+    { op: 'set', path: ['autoReviewFallback'], value: false },
+  ])
+  assert.deepEqual(buildSubagentEffortOps(' medium '), [{ op: 'set', path: ['defaultReasoningEffort'], value: 'medium' }])
+  assert.deepEqual(buildSubagentEffortOps(''), [{ op: 'set', path: ['defaultReasoningEffort'], value: '' }])
+  assert.equal(normalizeEffort(null), '')
+  assert.throws(() => normalizeEffort(42), /must be a string/)
+  assert.throws(() => buildAutoReviewOps({ autoReviewFallback: 'yes' }), /boolean/)
+})
+
+test('isValidAutoReviewDecisionText and inspectAutoReviewStreamChunks match DSH auto-review protocol', () => {
+  assert.equal(isValidAutoReviewDecisionText('{"risk":"low","decision":"allow"}'), true)
+  assert.equal(isValidAutoReviewDecisionText('{"risk":"medium","decision":"allow"}'), true)
+  assert.equal(isValidAutoReviewDecisionText('{"risk":"medium","decision":"deny"}'), true)
+  assert.equal(isValidAutoReviewDecisionText('{"risk":"high","decision":"deny","reason":"destructive"}'), true)
+  assert.equal(isValidAutoReviewDecisionText('{"risk":"high","decision":"allow"}'), false)
+  assert.equal(isValidAutoReviewDecisionText('{"risk":"low","decision":"deny"}'), false)
+  assert.equal(isValidAutoReviewDecisionText('{"risk":"low","risk":"low","decision":"allow"}'), false)
+  assert.equal(isValidAutoReviewDecisionText('Sure, looks safe!'), false)
+
+  assert.equal(inspectAutoReviewStreamChunks([
+    { type: 'reasoning-delta', index: 0, text: 'checking...' },
+    { type: 'text-delta', index: 1, text: '{"risk":"low","decision":"allow"}' },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ]).ok, true)
+
+  assert.equal(inspectAutoReviewStreamChunks([
+    { type: 'text-delta', index: 0, text: '{"risk":"low","decision":"allow"}' },
+    { type: 'finish', reason: { kind: 'error', failure: { code: '500', message: 'boom' } } },
+  ]).ok, false)
+
+  assert.equal(inspectAutoReviewStreamChunks([
+    { type: 'text-delta', index: 0, text: 'not json' },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ]).reason, 'invalid-decision-json')
+
+  assert.equal(inspectAutoReviewStreamChunks([
+    { type: 'tool-call-delta', index: 0, name: 'bash', argumentsDelta: '{}' },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ]).reason, 'missing-text-decision')
+
+  assert.equal(inspectAutoReviewStreamChunks([
+    { type: 'finish', reason: { kind: 'stop' } },
+  ]).reason, 'missing-text-decision')
 })
