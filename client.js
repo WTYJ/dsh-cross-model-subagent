@@ -9,6 +9,9 @@ window.__ModuleLoader__.load({
     const BUNDLE_ID = 'dsh-' + CONFIG
     const NATIVE_MODEL_CONFIG = 'subagent-model-selection-settings'
     const NATIVE_SUBAGENT_CONFIG = 'subagent'
+    const NATIVE_AUTO_REVIEW_CONFIG = 'auxiliary-model-auto-review'
+    const NATIVE_AUXILIARY_CONFIG = 'auxiliary-model'
+    const NATIVE_AGENT_TEAM_CONFIG = 'agent-team'
     // Scoped class prefix: every selector below is nested under this id so nothing leaks to the DSH shell.
     const ROOT = 'cms-panel'
 
@@ -120,40 +123,92 @@ window.__ModuleLoader__.load({
     function defaultReasoningValue(value) {
       return typeof value?.defaultReasoningEffort === 'string' ? value.defaultReasoningEffort.trim() : ''
     }
-    function autoReviewValue(value) {
-      const mode = value?.autoReviewMode === 'subagent' || value?.autoReviewMode === 'custom' ? value.autoReviewMode : 'session'
-      const provider = typeof value?.autoReviewProvider === 'string' ? value.autoReviewProvider.trim() : ''
-      const model = typeof value?.autoReviewModel === 'string' ? value.autoReviewModel.trim() : ''
-      const effort = typeof value?.autoReviewReasoningEffort === 'string' ? value.autoReviewReasoningEffort.trim() : ''
-      const fallback = value?.autoReviewFallback !== false
-      return {
-        autoReviewMode: mode,
-        autoReviewProvider: provider,
-        autoReviewModel: model,
-        autoReviewReasoningEffort: effort,
-        autoReviewFallback: fallback,
+    function nativeAutoReviewValue(value) {
+      const raw = value?.model
+      const effort = typeof value?.reasoningEffort === 'string' ? value.reasoningEffort.trim() : ''
+      if (raw && typeof raw === 'object'
+        && typeof raw.provider === 'string' && raw.provider.trim()
+        && typeof raw.model === 'string' && raw.model.trim()) {
+        return { mode: 'custom', provider: raw.provider.trim(), model: raw.model.trim(), reasoningEffort: effort }
       }
+      if (raw === 'auxiliary') {
+        return { mode: 'auxiliary', provider: '', model: '', reasoningEffort: effort }
+      }
+      return { mode: 'primary', provider: '', model: '', reasoningEffort: effort }
     }
-    function autoReviewOps(before, after) {
+    function sharedAuxiliaryValue(value) {
+      const raw = value?.model
+      const effort = typeof value?.reasoningEffort === 'string' ? value.reasoningEffort.trim() : ''
+      if (raw && typeof raw === 'object'
+        && typeof raw.provider === 'string' && raw.provider.trim()
+        && typeof raw.model === 'string' && raw.model.trim()) {
+        return { mode: 'custom', route: { provider: raw.provider.trim(), model: raw.model.trim() }, reasoningEffort: effort }
+      }
+      return { mode: 'automatic', route: null, reasoningEffort: effort }
+    }
+    function nativeAuxiliaryValue(value) {
+      const shared = sharedAuxiliaryValue(value)
+      return shared.mode === 'custom' && shared.route
+        ? { mode: 'custom', provider: shared.route.provider, model: shared.route.model, reasoningEffort: shared.reasoningEffort }
+        : { mode: 'automatic', provider: '', model: '', reasoningEffort: shared.reasoningEffort }
+    }
+    function nativeAuxiliaryOps(before, after) {
       const ops = []
-      if (before.autoReviewMode !== after.autoReviewMode) {
-        ops.push({ op: 'set', path: ['autoReviewMode'], value: after.autoReviewMode })
+      const modelChanged = before.mode !== after.mode
+        || (after.mode === 'custom' && (before.provider !== after.provider || before.model !== after.model))
+      if (modelChanged) {
+        const value = after.mode === 'custom'
+          ? { provider: after.provider, model: after.model }
+          : 'automatic'
+        ops.push({ op: 'set', path: ['model'], value })
       }
-      if (after.autoReviewMode === 'custom') {
-        if (before.autoReviewProvider !== after.autoReviewProvider) {
-          ops.push({ op: 'set', path: ['autoReviewProvider'], value: after.autoReviewProvider })
-        }
-        if (before.autoReviewModel !== after.autoReviewModel) {
-          ops.push({ op: 'set', path: ['autoReviewModel'], value: after.autoReviewModel })
-        }
-      }
-      if ((before.autoReviewReasoningEffort || '') !== (after.autoReviewReasoningEffort || '')) {
-        ops.push({ op: 'set', path: ['autoReviewReasoningEffort'], value: after.autoReviewReasoningEffort || '' })
-      }
-      if ((before.autoReviewFallback !== false) !== (after.autoReviewFallback !== false)) {
-        ops.push({ op: 'set', path: ['autoReviewFallback'], value: after.autoReviewFallback !== false })
+      const beforeEffort = before.reasoningEffort || ''
+      const afterEffort = after.reasoningEffort || ''
+      if (beforeEffort !== afterEffort) {
+        // DSH's `auxiliary-model` schema requires `reasoningEffort` to have min length 1.
+        ops.push(afterEffort
+          ? { op: 'set', path: ['reasoningEffort'], value: afterEffort }
+          : { op: 'unset', path: ['reasoningEffort'] })
       }
       return ops
+    }
+    function resolveAuxiliaryPreviewRoute(review, shared, catalog, sessionRoute) {
+      if (review?.mode === 'custom') {
+        return review.provider && review.model ? { provider: review.provider, model: review.model } : null
+      }
+      if (review?.mode === 'auxiliary') {
+        if (shared?.mode === 'custom' && shared.route) return shared.route
+        const auto = catalog?.auxiliaryAutomatic
+        if (auto && typeof auto === 'object' && auto.provider && auto.model) return auto
+        return sessionRoute || null
+      }
+      return sessionRoute || null
+    }
+    function nativeAutoReviewOps(before, after) {
+      const ops = []
+      const modelChanged = before.mode !== after.mode
+        || (after.mode === 'custom' && (before.provider !== after.provider || before.model !== after.model))
+      if (modelChanged) {
+        const value = after.mode === 'custom'
+          ? { provider: after.provider, model: after.model }
+          : after.mode
+        ops.push({ op: 'set', path: ['model'], value })
+      }
+      const beforeEffort = before.reasoningEffort || ''
+      const afterEffort = after.reasoningEffort || ''
+      if (beforeEffort !== afterEffort) {
+        // DSH's `auxiliary-model-auto-review` schema requires `reasoningEffort` to have min length 1.
+        ops.push(afterEffort
+          ? { op: 'set', path: ['reasoningEffort'], value: afterEffort }
+          : { op: 'unset', path: ['reasoningEffort'] })
+      }
+      return ops
+    }
+    function autoReviewFallbackValue(value) {
+      return value?.autoReviewFallback !== false
+    }
+    function agentTeamDefaultValue(value) {
+      return value?.defaultEnabled === true
     }
     const EFFORT_ORDER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
     function catalogModelOf(catalog, route) {
@@ -204,18 +259,18 @@ window.__ModuleLoader__.load({
       return info.supported && info.efforts.some(item => item.id === currentEffort) ? currentEffort : ''
     }
     function autoReviewSelectValue(review) {
-      if (review.autoReviewMode === 'subagent') return '__subagent__'
-      if (review.autoReviewMode === 'custom' && review.autoReviewProvider && review.autoReviewModel) {
-        return routeKey({ provider: review.autoReviewProvider, model: review.autoReviewModel })
+      if (review.mode === 'auxiliary') return '__auxiliary__'
+      if (review.mode === 'custom' && review.provider && review.model) {
+        return routeKey({ provider: review.provider, model: review.model })
       }
       return ''
     }
     function autoReviewFromSelectValue(raw) {
-      if (!raw) return { autoReviewMode: 'session' }
-      if (raw === '__subagent__') return { autoReviewMode: 'subagent' }
+      if (!raw) return { mode: 'primary', provider: '', model: '' }
+      if (raw === '__auxiliary__') return { mode: 'auxiliary', provider: '', model: '' }
       const route = routeFromKey(raw)
       if (!route.provider || !route.model) return null
-      return { autoReviewMode: 'custom', autoReviewProvider: route.provider, autoReviewModel: route.model }
+      return { mode: 'custom', provider: route.provider, model: route.model }
     }
     const acceptedWrite = (result) => result === true
     function routeLabel(route) {
@@ -320,9 +375,15 @@ window.__ModuleLoader__.load({
       }
       return { confirmed, waiting: [...requested].filter(id => !known.has(id)), failed }
     }
-    function observeTeam(previous, enabled, catalog) {
+    function observeTeam(previous, enabled, catalog, now = Date.now()) {
       if (typeof enabled !== 'boolean' || !Array.isArray(catalog)) return previous
-      if (!previous || !enabled) return { seen: new Set(catalog.map(row => row.id)), announced: false, members: [] }
+      if (!enabled) return { seen: new Set(catalog.map(row => row.id)), announced: false, members: [] }
+      if (!previous) {
+        // Ignore old historical members when opening an existing conversation, but still
+        // announce brand-new live members spawned right as a fresh conversation mounted.
+        const recent = catalog.filter(row => typeof row?.createdAt === 'number' && now - row.createdAt >= 0 && now - row.createdAt <= 15000)
+        return { seen: new Set(catalog.map(row => row.id)), announced: recent.length > 0, members: recent }
+      }
       const added = catalog.filter(row => !previous.seen.has(row.id))
       if (added.length === 0) return previous
       return { seen: new Set([...previous.seen, ...added.map(row => row.id)]), announced: true,
@@ -339,11 +400,12 @@ window.__ModuleLoader__.load({
       return {
         getSnapshot: () => current,
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
-        dismiss(id) { if (current?.sessionId === id) publish(null) },
+        open(notice) { if (notice) publish(notice) },
+        dismiss(id) { if (current && (id === undefined || current.sessionId === id)) publish(null) },
         unobserve(id) { observers.delete(id); this.dismiss(id) },
-        observe(sessionId, enabled, catalog) {
+        observe(sessionId, enabled, catalog, now = Date.now()) {
           const previous = observers.get(sessionId)
-          const next = observeTeam(previous, enabled, catalog)
+          const next = observeTeam(previous, enabled, catalog, now)
           if (!next || next === previous) return
           observers.set(sessionId, next)
           if (!enabled) this.dismiss(sessionId)
@@ -358,7 +420,7 @@ window.__ModuleLoader__.load({
     const dict = {
       zh: {
         panelTitle: '模型分工', panelIcon: '模型分工', backToSession: '返回会话',
-        intro: '集中管理 DSH 原生子智能体模型、自主选模白名单、递归与并行限制，以及团队协作设置；改动与 DSH 官方界面双向实时同步。',
+        intro: '集中管理 DSH 原生子智能体模型、共享辅助模型与自动审查、递归与并行限制以及团队协作设置；改动与 DSH 官方界面双向实时同步。',
         workerSettings: '子智能体模型',
         globalTitle: '默认子智能体模型', globalHint: '与「插件 → 子智能体」共用配置，对所有会话的下一次普通委派即时生效。',
         enable: '指定全局默认执行模型', off: '关闭时沿用父级模型。', model: '默认执行模型',
@@ -377,7 +439,8 @@ window.__ModuleLoader__.load({
         maxActiveInvalid: '请输入 ≥ 1 的整数。',
         resetDefault: '恢复默认',
         teamNoticeMain: '主代理', teamNoticeTitle: '团队协作已开始', teamNoticeSettings: '打开设置', teamNoticeClose: '临时关闭提示', teamNoticeMute: '不再弹出', teamNoticeToggle: '团队协作开始时弹出模型提示',
-        teamNoticePreference: '团队协作弹窗', teamNoticePreferenceHint: '关闭后可在这里重新开启。', teamNoticeList: '团队成员模型',
+        teamNoticePreference: '团队协作弹窗', teamNoticePreferenceHint: '关闭后可在这里重新开启，也可随时点击预览成员模型浮窗。', teamNoticeList: '团队成员模型',
+        teamNoticePreview: '预览成员浮窗', teamNoticeOpenFloat: '打开成员模型浮窗', teamNoticePreviewTag: '预览', teamNoticePreviewChild: '默认子代理', teamNoticePreviewNoSub: '未指定（沿用主模型）',
         teamNoticeWaiting: '等待模型确认…', teamNoticeUnavailable: '未能读取模型', teamNoticeActions: '可前往模型分工设置。', teamNoticeNavError: '暂时无法打开模型分工设置。',
         teamNoticeRefresh: '刷新模型', teamNoticeRefreshing: '正在刷新模型…', teamNoticeRefreshFailed: '部分模型信息暂时无法读取，请点击刷新重试。',
         teamNoticeDragHint: '按住标题栏拖动调整位置，双击恢复默认位置',
@@ -385,7 +448,7 @@ window.__ModuleLoader__.load({
         quickChipTeamOn: '团队协作已开启', quickChipTeamOff: '团队协作未开启',
         quickOpenAll: '全部设置', quickRefreshCatalog: '刷新模型列表',
         quickDefaultModel: '默认子智能体模型', quickDefaultParentOption: '沿用父级模型',
-        quickAutoReviewModel: '自动审查模型', quickAutoReviewSession: '沿用当前会话模型', quickAutoReviewSubagent: '跟随默认子智能体模型',
+        quickAutoReviewModel: '自动审查模型', quickAutoReviewPrimary: '沿用当前会话主模型', quickAutoReviewAuxiliary: '使用共享辅助模型',
         quickReasoningEffort: '思考强度', quickAutoReviewFallback: '审查异常回退主模型',
         reasoningEffortLabel: '默认思考强度',
         reasoningEffortModelDefault: '跟随模型默认',
@@ -396,20 +459,34 @@ window.__ModuleLoader__.load({
         reasoningEffortIncompatible: '当前模型不支持「{effort}」档位，运行时将自动回退至模型默认。',
         reasoningEffortIncompatibleShort: '不支持（将回退默认）',
         reasoningEffortActive: '思考：{effort}',
-        autoReviewSectionTitle: '自动审查', autoReviewCardTitle: '自动审查模型',
-        autoReviewCardHint: '当会话开启 DSH 实验性「自动审查」权限模式时，改由指定模型执行工具调用前审查（零侵入路由，不改变安全拦截策略）。',
+        auxiliarySectionTitle: '辅助模型与自动审查',
+        auxiliaryCardTitle: '共享辅助模型',
+        auxiliaryCardHint: '全局配置，保存后对所有会话即时生效；直接读写 DSH 原生配置（auxiliary-model），与「设置 → 模型 → 辅助模型」双向同步，不影响主对话模型。',
+        auxiliaryUsageNote: '全局生效范围：修改一次即同步作用于所有会话的「会话标题生成、消息/思维链翻译、时间线报告」及接入的第三方后台任务，以及下方选择了「共享辅助模型」的自动审查。「自动选择」会优先尝试 DeepSeek 账号或官方 API 的 Flash，不可用时回退主模型；若习惯全部走自定义渠道，可在此固定指定轻量模型。',
+        auxiliaryUnavailable: 'Host 未提供原生共享辅助模型配置（auxiliary-model），无法编辑。',
+        auxiliaryModeLabel: '共享辅助策略',
+        auxiliaryModeAutomatic: '自动选择（官方默认）',
+        auxiliaryModeCustom: '指定固定辅助模型',
+        auxiliaryCustomModel: '辅助执行模型',
+        auxiliaryReasoningLabel: '共享辅助思考强度',
+        auxiliaryReasoningHint: '直接保存至 DSH 原生 auxiliary-model；留空时由各后台任务按默认档位执行。',
+        auxiliaryAutoPrimary: '当前主模型',
+        auxiliaryCustomFallback: '未选择辅助模型（将回退自动选择）',
+        autoReviewCardTitle: '自动审查模型',
+        autoReviewCardHint: '直接读写 DSH 原生辅助模型配置（auxiliary-model-auto-review），与「设置 → 模型 → 辅助模型」实时同步；同时提供插件级审查异常主模型兜底与用量观测。',
+        autoReviewUnavailable: 'Host 未提供原生自动审查辅助模型配置（auxiliary-model-auto-review），无法编辑。',
         autoReviewModeLabel: '审查模型策略',
-        autoReviewModeSession: '沿用当前会话模型（官方默认）',
-        autoReviewModeSubagent: '跟随默认子智能体模型',
+        autoReviewModePrimary: '当前会话主模型（官方默认）',
+        autoReviewModeAuxiliary: '共享辅助模型',
         autoReviewModeCustom: '指定独立审查模型',
         autoReviewCustomModel: '审查执行模型',
         autoReviewReasoningLabel: '审查思考强度',
-        autoReviewReasoningHint: '可调低或关闭思考以加快审查并节省 Token；若目标模型不支持该档位则自动回退默认。',
+        autoReviewReasoningHint: '直接保存至 DSH 原生 auxiliary-model-auto-review；留空时跟随模型或共享辅助模型默认档位。',
+        autoReviewEffortInheritAuxiliary: '继承共享辅助模型（{effort}）',
         autoReviewFallbackLabel: '审查异常时自动回退主模型',
-        autoReviewFallbackHint: '开启后，指定审查模型出现报错、限流、超时、离线或输出不合规时，自动改由当前会话主模型完成审查；关闭则直接报错不回退。',
+        autoReviewFallbackHint: '开启后，若原生选定的非主模型审查流出现报错、限流、超时或输出不合规，自动改由当前会话主模型完成审查；关闭则直接报错不回退。',
         autoReviewFallbackOffTag: '不回退主模型',
-        autoReviewSubagentFallback: '跟随默认子智能体模型（当前未指定，回退至会话模型）',
-        autoReviewCustomFallback: '未选择审查模型（回退至会话模型）',
+        autoReviewCustomFallback: '未选择审查模型（将回退至主模型）',
         quickAllowSelection: '允许智能体自主选模', quickAllowNeedModels: '需先在全部设置中勾选可选模型。',
         quickSessionTeam: '本会话团队协作',
         quickSavedWithTeam: '已保存，并已开启本会话团队协作',
@@ -425,18 +502,21 @@ window.__ModuleLoader__.load({
         usageNoChildren: '尚未产生子代理委派，当前消耗均来自主代理。',
         usageMetricTotal: '总 Token', usageMetricEffective: '非缓存 Token', usageMetricEffectiveHint: '输入 + 缓存写 + 输出，不含缓存读',
         usageMetricOffload: '子代理分流', usageMetricChildren: '子代理数',
-        usageOffloadLine: '子代理分流 {share}%', usageEffectiveShare: '非缓存分流 {share}%',
+        usageEffectiveShare: '非缓存分流 {share}%',
         usageByModel: '按模型分布', usageMembers: '成员明细',
         usageRootRole: '主代理', usageSubagentRole: '子代理', usageCrossModel: '跨模型', usageExternal: '外部执行',
-        usageRunning: '运行中', usageDone: '已完成', usageReadFailed: '读取失败',
+        usageReadFailed: '读取失败',
         usageBreakdownTip: '输入 {in} · 缓存读 {read} · 缓存写 {write} · 输出 {out}',
         usageTruncated: '子代理树节点过多，仅统计前 50 个会话。',
         usageAutoReview: '自动审查', usageAutoReviewCalls: '{count} 次', usageAutoReviewFailed: '失败 {count}',
         usageAutoReviewFallback: '回退 {count}',
         usageAutoReviewEffective: '非缓存 {tokens}',
         usageAutoReviewHint: '统计本次运行期间的自动审查调用（DSH 不持久化审查日志），独立于上方主/子代理分流统计。',
+        usageColModel: '模型', usageColMember: '成员', usageColCalls: '调用', usageColIssues: '异常',
+        usageColDuration: '耗时', usageColUncached: '非缓存', usageColTokens: 'Token', usageColShare: '占比',
         teamsTitle: '团队协作',
-        forceTitle: '新会话默认', forceHint: '应用于之后新建的根会话。', forceLabel: '新建根会话自动启用团队协作',
+        forceTitle: '新会话默认', forceHint: '直接读写 DSH 原生团队默认配置（agent-team.defaultEnabled），与会话模型／推理菜单的团队开关双向同步。', forceLabel: '新建根会话默认启用团队协作',
+        teamDefaultUnavailable: 'Host 未提供原生团队协作配置（agent-team），无法编辑新会话默认。',
         sessionTeamTitle: '已有会话开关', sessionTeamHint: '直连 DSH 官方团队协作接口，与会话模型／推理菜单实时同步。',
         target: '目标会话', noSession: '暂无可选会话。请先创建或打开会话，再刷新。', current: '当前会话', sessionLoading: '正在加载会话…',
         sessionTeamState: '当前状态：', sessionTeamOn: '已开启', sessionTeamOff: '未开启', sessionTeamLoading: '正在读取…',
@@ -458,7 +538,7 @@ window.__ModuleLoader__.load({
         error: '操作失败', sessions: '会话', models: '模型', config: '配置',
         copied: '已复制',
         details: '适用范围与说明',
-        scopeHint: '本页所有子智能体设置直接读写 DSH 原生配置（subagent-model-selection-settings 与 subagent），会话团队开关直连官方 agentTeams 接口，不包装或替换原生委派工具，天然兼容 standard / ptc / cordis 及自定义预设。subagent_fork 保持原生父模型与缓存语义。',
+        scopeHint: '本页子智能体模型、共享辅助模型、自动审查模型／思考强度、限制与团队协作默认均直接读写 DSH 0.4 原生配置（subagent-model-selection-settings、subagent、auxiliary-model、auxiliary-model-auto-review、agent-team），会话团队开关直连官方 agentTeams 接口，不包装原生工具，与官方设置双向实时同步。subagent_fork 保持原生父模型与缓存语义。',
         updateTitle: '版本与更新', updateHint: '检查并安装此插件的 GitHub 版本。',
         detailAboutSection: '关于与更新', detailAboutTitle: '关于本插件',
         detailAboutHint: '开源项目信息、包标识与许可证。',
@@ -489,7 +569,7 @@ window.__ModuleLoader__.load({
       },
       en: {
         panelTitle: 'Model delegation', panelIcon: 'Model delegation', backToSession: 'Back to conversation',
-        intro: 'Manage DSH’s native Subagent models, allowlist, limits, and Agent Teams settings in one place; every change stays synced with DSH’s built-in UI.',
+        intro: 'Manage DSH’s native Subagent models, shared auxiliary & Auto review models, limits, and Agent Teams settings in one place; every change stays synced with DSH’s built-in UI.',
         workerSettings: 'Subagent models',
         globalTitle: 'Default Subagent model', globalHint: 'Shared with Plugins → Subagent; applies live to the next ordinary delegation in every session.',
         enable: 'Use a global default worker model', off: 'When off, subagents inherit the parent model.', model: 'Default worker model',
@@ -508,7 +588,8 @@ window.__ModuleLoader__.load({
         maxActiveInvalid: 'Enter a whole number ≥ 1.',
         resetDefault: 'Reset',
         teamNoticeMain: 'Main agent', teamNoticeTitle: 'Agent teamwork started', teamNoticeSettings: 'Open settings', teamNoticeClose: 'Dismiss', teamNoticeMute: 'Don’t show again', teamNoticeToggle: 'Show model notice when teamwork starts',
-        teamNoticePreference: 'Team notifications', teamNoticePreferenceHint: 'You can turn them back on here at any time.', teamNoticeList: 'Team member models',
+        teamNoticePreference: 'Team notifications', teamNoticePreferenceHint: 'Re-enable popups here anytime, or open a preview of the member model notice.', teamNoticeList: 'Team member models',
+        teamNoticePreview: 'Preview notice', teamNoticeOpenFloat: 'Open member model popup', teamNoticePreviewTag: 'Preview', teamNoticePreviewChild: 'Default subagent', teamNoticePreviewNoSub: 'Unset (inherits main)',
         teamNoticeWaiting: 'Waiting for model…', teamNoticeUnavailable: 'Model unavailable', teamNoticeActions: 'Model delegation settings are available.', teamNoticeNavError: 'Could not open model delegation settings.',
         teamNoticeRefresh: 'Refresh models', teamNoticeRefreshing: 'Refreshing…', teamNoticeRefreshFailed: 'Some model information could not be loaded. Refresh to try again.',
         teamNoticeDragHint: 'Drag header to move, double-click to reset position',
@@ -516,7 +597,7 @@ window.__ModuleLoader__.load({
         quickChipTeamOn: 'Agent Teams on', quickChipTeamOff: 'Agent Teams off',
         quickOpenAll: 'All settings', quickRefreshCatalog: 'Refresh model list',
         quickDefaultModel: 'Default Subagent model', quickDefaultParentOption: 'Same as parent',
-        quickAutoReviewModel: 'Auto review model', quickAutoReviewSession: 'Same as session model', quickAutoReviewSubagent: 'Follow default Subagent model',
+        quickAutoReviewModel: 'Auto review model', quickAutoReviewPrimary: 'Same as session model', quickAutoReviewAuxiliary: 'Use shared auxiliary model',
         quickReasoningEffort: 'Reasoning', quickAutoReviewFallback: 'Fallback to main on error',
         reasoningEffortLabel: 'Default reasoning effort',
         reasoningEffortModelDefault: 'Model default',
@@ -527,20 +608,34 @@ window.__ModuleLoader__.load({
         reasoningEffortIncompatible: 'The selected model does not support “{effort}”; runtime will fall back to the model default.',
         reasoningEffortIncompatibleShort: 'unsupported · falls back',
         reasoningEffortActive: 'Effort: {effort}',
-        autoReviewSectionTitle: 'Auto review', autoReviewCardTitle: 'Auto review model',
-        autoReviewCardHint: 'When a session uses DSH’s experimental Auto review permission mode, route pre-tool review requests to this model without modifying official safety checks.',
+        auxiliarySectionTitle: 'Auxiliary & Auto review',
+        auxiliaryCardTitle: 'Shared auxiliary model',
+        auxiliaryCardHint: 'Global setting that applies live across all sessions once saved; directly synced with DSH’s native Settings → Models → Auxiliary models (auxiliary-model) without affecting the main conversation model.',
+        auxiliaryUsageNote: 'Global scope: one change applies across all sessions to lightweight background tasks (session titles, translation, timeline reports, and plugins declaring auxiliary slots), plus Auto review when set to Shared auxiliary. “Automatic” prefers DeepSeek account/API Flash and falls back to the primary model; pick a fixed model if you prefer routing all background tasks through a custom provider.',
+        auxiliaryUnavailable: 'The Host does not serve native shared auxiliary model settings (auxiliary-model).',
+        auxiliaryModeLabel: 'Shared auxiliary strategy',
+        auxiliaryModeAutomatic: 'Automatic (official default)',
+        auxiliaryModeCustom: 'Use a fixed auxiliary model',
+        auxiliaryCustomModel: 'Auxiliary model',
+        auxiliaryReasoningLabel: 'Shared auxiliary reasoning',
+        auxiliaryReasoningHint: 'Saved directly to DSH’s native auxiliary-model; leave default so each task uses its own default effort.',
+        auxiliaryAutoPrimary: 'Primary model',
+        auxiliaryCustomFallback: 'No auxiliary model chosen (falls back to automatic)',
+        autoReviewCardTitle: 'Auto review model',
+        autoReviewCardHint: 'Directly reads and writes DSH’s native auxiliary model setting (auxiliary-model-auto-review), synced live with Settings → Models → Auxiliary models, plus plugin-level main-model fallback and usage tracking.',
+        autoReviewUnavailable: 'The Host does not serve native Auto review auxiliary settings (auxiliary-model-auto-review).',
         autoReviewModeLabel: 'Review model strategy',
-        autoReviewModeSession: 'Same as session model (official default)',
-        autoReviewModeSubagent: 'Follow default Subagent model',
+        autoReviewModePrimary: 'Same as session model (official default)',
+        autoReviewModeAuxiliary: 'Shared auxiliary model',
         autoReviewModeCustom: 'Use a dedicated review model',
         autoReviewCustomModel: 'Review model',
         autoReviewReasoningLabel: 'Review reasoning effort',
-        autoReviewReasoningHint: 'Use lower effort or off for faster, cheaper reviews; falls back to model default if unsupported.',
+        autoReviewReasoningHint: 'Saved directly to DSH’s native auxiliary-model-auto-review; leave default to inherit the model or shared auxiliary setting.',
+        autoReviewEffortInheritAuxiliary: 'Inherit shared auxiliary ({effort})',
         autoReviewFallbackLabel: 'Fall back to main model on review failure',
-        autoReviewFallbackHint: 'When on, automatically falls back to the session’s main model if the review model errors, times out, is offline, or emits invalid JSON; when off, failures are not retried on the main model.',
+        autoReviewFallbackHint: 'When on, automatically falls back to the session’s primary model if a non-primary review stream errors, times out, or emits invalid JSON; when off, failures are not retried on the primary model.',
         autoReviewFallbackOffTag: 'No main fallback',
-        autoReviewSubagentFallback: 'Follow default Subagent model (unset; falls back to session model)',
-        autoReviewCustomFallback: 'No review model chosen (falls back to session model)',
+        autoReviewCustomFallback: 'No review model chosen (falls back to primary)',
         quickAllowSelection: 'Allow agent model selection', quickAllowNeedModels: 'Choose allowed models in All settings first.',
         quickSessionTeam: 'Session Agent Teams',
         quickSavedWithTeam: 'Saved and enabled Agent Teams for this session',
@@ -556,18 +651,21 @@ window.__ModuleLoader__.load({
         usageNoChildren: 'No subagent delegations yet; all usage so far is from the main agent.',
         usageMetricTotal: 'Total tokens', usageMetricEffective: 'Uncached tokens', usageMetricEffectiveHint: 'Input + cache write + output, excl. cache read',
         usageMetricOffload: 'Subagent offload', usageMetricChildren: 'Subagents',
-        usageOffloadLine: 'Subagent offload {share}%', usageEffectiveShare: 'Uncached share {share}%',
+        usageEffectiveShare: 'Uncached share {share}%',
         usageByModel: 'By model', usageMembers: 'Members',
         usageRootRole: 'Main agent', usageSubagentRole: 'Subagents', usageCrossModel: 'Cross-model', usageExternal: 'External',
-        usageRunning: 'Running', usageDone: 'Done', usageReadFailed: 'Read failed',
+        usageReadFailed: 'Read failed',
         usageBreakdownTip: 'Input {in} · Cache read {read} · Cache write {write} · Output {out}',
         usageTruncated: 'Subagent tree truncated to the first 50 sessions.',
         usageAutoReview: 'Auto review', usageAutoReviewCalls: '{count} calls', usageAutoReviewFailed: '{count} failed',
         usageAutoReviewFallback: '{count} fallback',
         usageAutoReviewEffective: 'Uncached {tokens}',
         usageAutoReviewHint: 'Tracks in-memory Auto review calls during this run (not persisted by DSH), separate from main/subagent offload above.',
+        usageColModel: 'Model', usageColMember: 'Member', usageColCalls: 'Calls', usageColIssues: 'Issues',
+        usageColDuration: 'Duration', usageColUncached: 'Uncached', usageColTokens: 'Tokens', usageColShare: 'Share',
         teamsTitle: 'Agent Teams',
-        forceTitle: 'New sessions', forceHint: 'Applies to newly created root sessions.', forceLabel: 'Enable teamwork automatically for new root sessions',
+        forceTitle: 'New sessions', forceHint: 'Directly reads and writes DSH’s native Agent Teams default (agent-team.defaultEnabled), staying synced with the session model menu.', forceLabel: 'Enable teamwork by default for new root sessions',
+        teamDefaultUnavailable: 'The Host does not serve native Agent Teams settings (agent-team).',
         sessionTeamTitle: 'Existing sessions', sessionTeamHint: 'Calls DSH’s official Agent Teams API directly, staying in sync with the conversation model menu.',
         target: 'Target session', noSession: 'No sessions available. Create or open a session, then refresh.', current: 'Current', sessionLoading: 'Loading sessions…',
         sessionTeamState: 'Status: ', sessionTeamOn: 'Enabled', sessionTeamOff: 'Disabled', sessionTeamLoading: 'Checking…',
@@ -589,7 +687,7 @@ window.__ModuleLoader__.load({
         error: 'Operation failed', sessions: 'Sessions', models: 'Models', config: 'Configuration',
         copied: 'Copied',
         details: 'Scope & notes',
-        scopeHint: 'All Subagent settings directly read and write DSH’s official namespaces (subagent-model-selection-settings and subagent), and session teamwork toggles call DSH’s official agentTeams API without wrapping native delegation tools—compatible with standard, ptc, cordis, and custom presets. subagent_fork retains native parent-model and cache behavior.',
+        scopeHint: 'Subagent models, shared auxiliary model, Auto review model/effort, limits, and Agent Teams defaults directly read and write DSH 0.4’s official namespaces (subagent-model-selection-settings, subagent, auxiliary-model, auxiliary-model-auto-review, and agent-team), staying synced live with DSH’s built-in UI without wrapping native tools. subagent_fork retains native parent-model and cache behavior.',
         updateTitle: 'Version & updates', updateHint: 'Check for and install this plugin’s GitHub releases.',
         detailAboutSection: 'About & updates', detailAboutTitle: 'About this plugin',
         detailAboutHint: 'Open-source repository, package identity, and license.',
@@ -716,10 +814,13 @@ window.__ModuleLoader__.load({
         font: 'inherit', fontSize: type.detail, cursor: 'pointer' },
       primary: { background: C.primary, color: C.onPrimary, borderColor: 'transparent' },
       disabled: { opacity: 0.45, cursor: 'not-allowed' },
-      note: { display: 'flex', alignItems: 'flex-start', gap: '6px', padding: '6px 10px', fontSize: type.detail,
-        lineHeight: 1.45, color: C.secondary, background: C.surfaceAlt, borderRadius: C.radiusMd },
-      noteError: { color: C.error, borderInlineStart: '2px solid ' + C.error },
-      noteOk: { color: C.ok, borderInlineStart: '2px solid ' + C.ok },
+      note: { display: 'flex', alignItems: 'flex-start', gap: '6px', padding: '7px 10px', fontSize: type.detail,
+        lineHeight: 1.45, color: C.secondary, background: C.surfaceAlt, borderRadius: C.radiusMd,
+        border: '0.5px solid ' + C.borderSoft },
+      noteError: { color: C.error, borderColor: 'color-mix(in srgb, ' + C.error + ' 42%, transparent)',
+        background: 'color-mix(in srgb, ' + C.error + ' 9%, ' + C.surfaceAlt + ')' },
+      noteOk: { color: C.ok, borderColor: 'color-mix(in srgb, ' + C.ok + ' 42%, transparent)',
+        background: 'color-mix(in srgb, ' + C.ok + ' 9%, ' + C.surfaceAlt + ')' },
       fieldset: { border: '0.5px solid ' + C.borderControl, borderRadius: C.radiusLg, padding: '8px 10px', margin: 0, minInlineSize: 0 },
       legend: { fontWeight: 500, fontSize: type.detail, color: C.secondary, padding: '0 4px' },
       providerHeading: { fontSize: type.meta, fontWeight: 500, color: C.muted, padding: '0 6px', margin: 0 },
@@ -779,6 +880,59 @@ window.__ModuleLoader__.load({
 #${ROOT} .cms-bar-root { background: ${C.borderControl}; transition: width 200ms ease; }
 #${ROOT} .cms-bar-child { background: ${C.accent}; transition: width 200ms ease; }
 #${ROOT} .cms-usage-list { display: grid; gap: 5px; }
+#${ROOT} .cms-obs-box { border: 0.5px solid ${C.borderSoft}; border-radius: 9px; background: ${C.surfaceAlt}; overflow: hidden; }
+#${ROOT} .cms-obs-review { border-color: color-mix(in srgb, ${C.warn} 32%, ${C.borderSoft}); }
+#${ROOT} .cms-obs-head {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+  padding: 8px 12px; border-bottom: 0.5px solid ${C.borderSoft};
+  font-size: ${type.detail}; font-weight: 600; color: ${C.secondary};
+}
+#${ROOT} .cms-obs-review .cms-obs-head { background: color-mix(in srgb, ${C.warn} 8%, transparent); }
+#${ROOT} .cms-obs-title { display: inline-flex; align-items: center; gap: 6px; }
+#${ROOT} .cms-obs-summary {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  font-size: ${type.meta}; font-weight: 400; color: ${C.muted}; font-variant-numeric: tabular-nums;
+}
+#${ROOT} .cms-obs-sep { opacity: 0.4; }
+#${ROOT} .cms-obs-total { color: ${C.text}; font-weight: 600; font-size: ${type.detail}; }
+#${ROOT} .cms-obs-err { color: ${C.error}; }
+#${ROOT} .cms-obs-warn { color: ${C.warn}; }
+#${ROOT} .cms-tbl-head {
+  display: grid; align-items: center; gap: 10px;
+  padding: 5px 12px; border-bottom: 0.5px solid ${C.borderSoft};
+  font-size: 10.5px; font-weight: 500; color: ${C.muted};
+  background: color-mix(in srgb, ${C.text} 2%, transparent);
+}
+#${ROOT} .cms-tbl-row {
+  display: grid; align-items: center; gap: 10px;
+  padding: 7px 12px; font-size: ${type.detail};
+}
+#${ROOT} .cms-tbl-row + .cms-tbl-row { border-top: 0.5px solid ${C.borderSoft}; }
+#${ROOT} .cms-tbl-row-wrap { display: grid; gap: 5px; padding: 7px 12px; font-size: ${type.detail}; }
+#${ROOT} .cms-tbl-row-wrap + .cms-tbl-row-wrap { border-top: 0.5px solid ${C.borderSoft}; }
+#${ROOT} .cms-tbl-grid-model { grid-template-columns: minmax(0, 1fr) 68px 68px 52px; }
+#${ROOT} .cms-tbl-grid-review { grid-template-columns: minmax(0, 1fr) 64px 66px 64px 52px; }
+#${ROOT} .cms-tbl-grid-review-issues { grid-template-columns: minmax(0, 1fr) 60px minmax(62px, auto) 64px 62px 50px; }
+#${ROOT} .cms-tbl-grid-member { grid-template-columns: minmax(0, 1fr) 68px 66px 68px; }
+#${ROOT} .cms-tbl-num { text-align: right; font-variant-numeric: tabular-nums; color: ${C.secondary}; white-space: nowrap; }
+#${ROOT} .cms-tbl-tok { text-align: right; font-variant-numeric: tabular-nums; color: ${C.text}; font-weight: 500; white-space: nowrap; }
+#${ROOT} .cms-tbl-issues { display: inline-flex; justify-content: flex-end; gap: 6px; font-size: ${type.meta}; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#${ROOT} .cms-obs-foot {
+  padding: 6px 12px; border-top: 0.5px solid ${C.borderSoft};
+  font-size: ${type.meta}; color: ${C.muted};
+}
+#${ROOT} .cms-cross-tag {
+  font-size: 10px; line-height: 15px; padding: 0 5px; border-radius: 4px; flex: 0 0 auto;
+  color: ${C.violet}; background: color-mix(in srgb, ${C.violet} 12%, ${C.surface});
+  border: 0.5px solid color-mix(in srgb, ${C.violet} 40%, transparent);
+}
+@container cms (inline-size < 540px) {
+  #${ROOT} .cms-tbl-col-opt { display: none; }
+  #${ROOT} .cms-tbl-grid-model { grid-template-columns: minmax(0, 1fr) 64px 48px; }
+  #${ROOT} .cms-tbl-grid-review { grid-template-columns: minmax(0, 1fr) 56px 58px; }
+  #${ROOT} .cms-tbl-grid-review-issues { grid-template-columns: minmax(0, 1fr) 54px minmax(54px, auto) 58px; }
+  #${ROOT} .cms-tbl-grid-member { grid-template-columns: minmax(0, 1fr) 60px 60px; }
+}
 #${ROOT} .cms-usage-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 7px; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; font-size: ${type.detail}; }
 #${ROOT} .cms-usage-row-col { display: grid; gap: 5px; padding: 7px 10px; border-radius: 7px; background: ${C.surfaceAlt}; border: 0.5px solid ${C.borderSoft}; font-size: ${type.detail}; }
 #${ROOT} .cms-usage-row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-inline-size: 0; }
@@ -820,7 +974,7 @@ window.__ModuleLoader__.load({
 #${ROOT} .cms-switch-thumb { display: block; width: 15px; height: 15px; border-radius: 50%; background: ${C.switchThumb}; transition: transform 120ms ease; }
 #${ROOT} .cms-switch[aria-checked='true'] .cms-switch-thumb { transform: translateX(15px); background: ${C.onColor}; }
 @container cms (inline-size >= 560px) {
-  #${ROOT} .cms-card { grid-template-columns: minmax(150px, 1fr) minmax(0, 2.25fr); column-gap: 20px; }
+  #${ROOT} .cms-card:not(.cms-card-wide) { grid-template-columns: minmax(150px, 1fr) minmax(0, 2.25fr); column-gap: 20px; }
   #${ROOT} .cms-versions { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 #${ROOT} :is(a, button, select, summary, input):focus-visible { outline: 2px solid ${C.focus}; outline-offset: 2px; }
@@ -1034,9 +1188,68 @@ window.__ModuleLoader__.load({
   .cms-detail-scope .cms-btn-primary:enabled:hover { background: ${C.primaryHover}; }
 }
 `
+    const NOTICE_CSS = `
+.cms-tn-card {
+  position: fixed; inset: auto; margin: 0; box-sizing: border-box; z-index: 60;
+  inline-size: min(352px, calc(100% - 32px)); max-block-size: calc(100% - 68px);
+  display: flex; flex-direction: column; overflow: hidden;
+  padding: 0; pointer-events: auto; color: ${C.text}; background: ${C.surface};
+  border: 1px solid ${C.border}; border-radius: 12px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.14);
+  font-size: ${type.detail}; line-height: 1.45;
+}
+.cms-tn-head {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 12px; background: ${C.surfaceAlt}; border-bottom: 0.5px solid ${C.borderSoft};
+  user-select: none; touch-action: none;
+}
+.cms-tn-title-wrap { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.cms-tn-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: ${C.ok}; }
+.cms-tn-title { margin: 0; font: inherit; font-size: 13px; font-weight: 600; color: ${C.text}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cms-tn-actions-head { display: flex; flex: 0 0 auto; gap: 4px; }
+.cms-tn-iconbtn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; border: 0.5px solid transparent; border-radius: ${C.radiusSm};
+  background: transparent; color: ${C.secondary}; cursor: pointer;
+}
+.cms-tn-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 12px; display: grid; gap: 10px; }
+.cms-tn-list {
+  margin: 0; border: 0.5px solid ${C.borderSoft}; border-radius: 8px; background: ${C.surfaceAlt};
+  max-block-size: min(176px, 32vh); overflow-y: auto; overscroll-behavior: contain;
+}
+.cms-tn-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); align-items: center; gap: 8px;
+  padding: 6px 10px; font-size: ${type.detail};
+}
+.cms-tn-row + .cms-tn-row { border-top: 0.5px solid ${C.borderSoft}; }
+.cms-tn-member { font-weight: 500; color: ${C.text}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cms-tn-model { margin: 0; text-align: right; color: ${C.secondary}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cms-tn-model-muted { color: ${C.muted}; }
+.cms-tn-model-err { color: ${C.error}; }
+.cms-tn-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cms-tn-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 28px; padding: 0 11px; border-radius: ${C.radiusSm};
+  border: 0.5px solid ${C.border}; background: transparent; color: ${C.text};
+  font: inherit; font-size: ${type.detail}; font-weight: 500; cursor: pointer;
+}
+.cms-tn-btn-primary { background: ${C.primary}; color: ${C.onPrimary}; border-color: transparent; }
+.cms-tn-btn:disabled, .cms-tn-iconbtn:disabled, .cms-tn-iconbtn[aria-disabled='true'] { opacity: 0.45; cursor: not-allowed; }
+.cms-tn-alert {
+  display: flex; align-items: flex-start; gap: 6px; padding: 7px 10px; border-radius: 7px;
+  font-size: 11.5px; line-height: 1.45; color: ${C.error}; overflow-wrap: anywhere;
+  background: color-mix(in srgb, ${C.error} 10%, ${C.surfaceAlt});
+  border: 0.5px solid color-mix(in srgb, ${C.error} 42%, transparent);
+}
+.cms-tn-card :is(button):focus-visible { outline: 2px solid ${C.focus}; outline-offset: 2px; }
+@media (hover: hover) {
+  .cms-tn-iconbtn:hover:not(:disabled):not([aria-disabled='true']),
+  .cms-tn-btn:hover:not(:disabled) { background: ${C.hoverBg}; color: ${C.text}; }
+  .cms-tn-btn-primary:hover:not(:disabled) { background: ${C.primaryHover}; color: ${C.onPrimary}; }
+}
+`
     // One consistent line-icon set: 1.75 stroke, currentColor, round caps/joins, no fills.
     const ICONS = {
-      model: ['M12 3l7 4v10l-7 4-7-4V7z', 'M12 12l7-4', 'M12 12v9', 'M12 12L5 8'],
       cpu: ['M9 7h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z', 'M10 10h4v4h-4z', 'M9 4v3', 'M15 4v3', 'M9 17v3', 'M15 17v3', 'M4 9h3', 'M4 15h3', 'M17 9h3', 'M17 15h3'],
       checklist: ['M4 7.5l1.8 1.8L9 6', 'M12 7.5h8', 'M4 13.5l1.8 1.8L9 12', 'M12 13.5h8', 'M4 19h4', 'M12 19h8'],
       shieldCheck: ['M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z', 'M9 12.2l2 2 4-4'],
@@ -1050,7 +1263,6 @@ window.__ModuleLoader__.load({
       branch: ['M6 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4z', 'M6 16a2 2 0 1 0 0 4 2 2 0 1 0 0-4z', 'M18 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4z', 'M6 8v8', 'M6 8c0 3 3 4 10 4'],
       session: ['M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H8l-4 4z'],
       sliders: ['M4 21v-7', 'M4 10V3', 'M12 21v-9', 'M12 8V3', 'M20 21v-5', 'M20 12V3', 'M2 14h4', 'M10 8h4', 'M18 16h4'],
-      shield: ['M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z'],
       users: ['M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M3 20a5 5 0 0 1 10 0', 'M16 5a3 3 0 0 1 0 6', 'M17.5 14a5 5 0 0 1 3.5 6'],
       save: ['M5 4h11l3 3v13H5z', 'M8 4v5h7V4', 'M8 20v-6h8v6'],
       reset: ['M4 10a8 8 0 1 1 2.3 6', 'M4 5v5h5'],
@@ -1061,6 +1273,8 @@ window.__ModuleLoader__.load({
       back: ['M19 12H5', 'M12 19l-7-7 7-7'],
       grip: ['M9 6h.01', 'M9 12h.01', 'M9 18h.01', 'M15 6h.01', 'M15 12h.01', 'M15 18h.01'],
       download: ['M12 4v10', 'M7 11l5 5 5-5', 'M5 20h14'],
+      wand: ['M15 4V2', 'M15 16v-2', 'M8 9h2', 'M20 9h2', 'M17.8 11.8L19 13', 'M17.8 6.2L19 5', 'M12.2 6.2L11 5', 'M3 21l9-9', 'M12.2 11.8L11 13'],
+      window: ['M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6z', 'M4 9h16', 'M8 6.5h.01', 'M11 6.5h.01'],
     }
     function Icon({ name, size }) {
       const spec = ICONS[name] || ICONS.info
@@ -1097,8 +1311,8 @@ window.__ModuleLoader__.load({
     function LiveNote({ text, ...props }) {
       return h(Note, { ...props, announce: true }, text)
     }
-    function Card({ title, titleId, hint, icon, accent, headingLevel = 'h3', children }) {
-      return h('section', { className: 'cms-card cms-stack' },
+    function Card({ title, titleId, hint, icon, accent, wide = false, headingLevel = 'h3', children }) {
+      return h('section', { className: wide ? 'cms-card cms-card-wide cms-stack' : 'cms-card cms-stack' },
         h('header', { className: 'cms-card-header' },
           h('div', { className: 'cms-card-title' },
             icon ? h('span', { className: 'cms-card-icon', style: accent ? { '--cms-ic': accent } : undefined }, h(Icon, { name: icon, size: 13 })) : null,
@@ -1808,7 +2022,7 @@ window.__ModuleLoader__.load({
         return () => { cancelled = true }
       }, [ctx, activeId, refreshKey])
 
-      const agentTeamsRemote = ctx.get('remote.agentTeams')
+      const agentTeamsRemote = ctx.get('remote:agentTeams') ?? ctx.get('remote.agentTeams')
       if (typeof agentTeamsRemote?.setEnabled !== 'function') return null
 
       const teamEnabled = selectedRow?.teamEnabled !== null && selectedRow?.teamEnabled !== undefined
@@ -1974,15 +2188,19 @@ window.__ModuleLoader__.load({
       const rootShare = data?.totals?.all?.totalTokens > 0 ? Math.max(0, 100 - childShare) : 0
       const autoReview = data?.autoReview
       const hasAutoReview = (autoReview?.calls || 0) > 0
+      const hasReviewIssues = (autoReview?.failedCount || 0) > 0 || (autoReview?.fallbackCount || 0) > 0
       const hasData = !!data && (data.totals.all.totalTokens > 0 || data.children.length > 0 || hasAutoReview)
       const modelColors = buildModelColorMap(data)
+      const allRoutes = data
+        ? [...(data.byModel || []), ...(data.autoReview?.byModel || []), data.root?.route, ...(data.children || []).map(c => c.route)].filter(Boolean)
+        : []
 
-      return h(Card, { title: t('usageCardTitle'), titleId, hint: t('usageCardHint'), icon: 'chart', accent: C.accent, headingLevel: 'h3' },
+      return h(Card, { title: t('usageCardTitle'), titleId, hint: t('usageCardHint'), icon: 'chart', accent: C.accent, wide: true, headingLevel: 'h3' },
         sessionsLoading ? h(Note, { icon: 'info' }, t('sessionLoading')) : null,
         !sessionsLoading && !rows.length ? h(Note, { icon: 'info' }, t('noSession')) : null,
         rows.length ? h('div', { className: 'cms-stack' },
           h('div', { style: S.row },
-            h('div', { style: { flex: '1 1 200px', minWidth: 0 } },
+            h('div', { style: { flex: '1 1 240px', minWidth: 0 } },
               h(Select, { label: t('target'), value: activeId, disabled: false, onChange: id => setChosen(id) },
                 rows.map(row => {
                   const shortId = row.id.replace(/^session-/, '').slice(0, 8)
@@ -2020,141 +2238,192 @@ window.__ModuleLoader__.load({
                   ? t('usageEffectiveShare').replace('{share}', String(data.offload.effectiveShare))
                   : t('usageNoChildren')))) : null,
 
-            data.byModel.length > 0 ? h('div', { className: 'cms-stack-sm' },
-              h('div', { style: { ...S.providerHeading, display: 'inline-flex', alignItems: 'center', gap: '5px' } },
-                h('span', { style: { color: C.accent, display: 'inline-flex' } }, h(Icon, { name: 'layers', size: 12 })),
-                h('span', null, t('usageByModel'))),
-              h('div', { className: 'cms-usage-list' },
-                data.byModel.map(item => {
-                  const color = modelColors.get(routeKey(item))
-                  return h('div', { key: routeKey(item), className: 'cms-usage-row-col', title: usageBreakdownTitle(t, item.totals) },
-                    h('div', { className: 'cms-usage-row-top' },
-                      h('div', { className: 'cms-usage-left' },
-                        h('span', { className: 'cms-swatch', style: { background: color } }),
-                        h('span', { className: 'cms-usage-name' }, item.provider + '/' + item.model)),
-                      h('div', { className: 'cms-usage-right' },
-                        h('span', { style: { color: C.text, fontWeight: 500 } }, formatTokensCompact(item.totals.totalTokens)),
-                        item.share !== null ? h('span', { className: 'cms-pill' }, item.share + '%') : null)),
-                    item.share !== null ? h('div', { className: 'cms-sharebar', 'aria-hidden': true },
-                      h('div', { className: 'cms-sharefill', style: { width: Math.max(2, item.share) + '%', background: color } })) : null)
-                }))) : null,
+            data.byModel.length > 0 ? h('div', { className: 'cms-obs-box' },
+              h('div', { className: 'cms-obs-head' },
+                h('span', { className: 'cms-obs-title' },
+                  h('span', { style: { color: C.accent, display: 'inline-flex' } }, h(Icon, { name: 'layers', size: 13 })),
+                  h('span', null, t('usageByModel'))),
+                h('span', { className: 'cms-obs-summary' }, String(data.byModel.length))),
+              h('div', { className: 'cms-tbl-head cms-tbl-grid-model' },
+                h('span', null, t('usageColModel')),
+                h('span', { className: 'cms-tbl-num cms-tbl-col-opt' }, t('usageColUncached')),
+                h('span', { className: 'cms-tbl-num' }, t('usageColTokens')),
+                h('span', { className: 'cms-tbl-num' }, t('usageColShare'))),
+              data.byModel.map(item => {
+                const color = modelColors.get(routeKey(item))
+                return h('div', { key: routeKey(item), className: 'cms-tbl-row-wrap', title: usageBreakdownTitle(t, item.totals) },
+                  h('div', { className: 'cms-tbl-grid-model', style: { display: 'grid', alignItems: 'center', gap: '10px' } },
+                    h('div', { className: 'cms-usage-left' },
+                      h('span', { className: 'cms-swatch', style: { background: color } }),
+                      h('span', { className: 'cms-usage-name' }, item.provider + '/' + item.model)),
+                    h('span', { className: 'cms-tbl-num cms-tbl-col-opt' }, formatTokensCompact(item.totals.effectiveTokens)),
+                    h('span', { className: 'cms-tbl-tok' }, formatTokensCompact(item.totals.totalTokens)),
+                    h('span', { className: 'cms-tbl-num' }, item.share !== null ? item.share + '%' : '—')),
+                  item.share !== null ? h('div', { className: 'cms-sharebar', 'aria-hidden': true },
+                    h('div', { className: 'cms-sharefill', style: { width: Math.max(2, item.share) + '%', background: color } })) : null)
+              })) : null,
 
-            hasAutoReview ? h('div', { className: 'cms-stack-sm' },
-              h('div', { style: { ...S.providerHeading, display: 'inline-flex', alignItems: 'center', gap: '5px', color: C.warn } },
-                h(Icon, { name: 'eye', size: 12 }),
-                h('span', null, t('usageAutoReview'))),
-              h('div', { className: 'cms-usage-list' },
-                h('div', { className: 'cms-usage-row', style: { borderLeft: '2px solid ' + C.warn }, title: usageBreakdownTitle(t, autoReview.totals) },
-                  h('div', { className: 'cms-usage-left' },
-                    h('span', { className: autoReview.runningCount > 0 ? 'cms-dot-live' : 'cms-dot-idle' }),
-                    h('span', { className: 'cms-usage-name' }, t('usageAutoReview')),
-                    h('span', { className: 'cms-pill cms-pill-warn' }, t('usageAutoReviewCalls').replace('{count}', String(autoReview.calls))),
-                    autoReview.fallbackCount > 0 ? h('span', { className: 'cms-pill cms-pill-warn' }, t('usageAutoReviewFallback').replace('{count}', String(autoReview.fallbackCount))) : null,
-                    autoReview.failedCount > 0 ? h('span', { className: 'cms-pill', style: { color: C.error, borderColor: C.error } }, t('usageAutoReviewFailed').replace('{count}', String(autoReview.failedCount))) : null,
-                    autoReview.totals.effectiveTokens > 0 ? h('span', { className: 'cms-pill' }, t('usageAutoReviewEffective').replace('{tokens}', formatTokensCompact(autoReview.totals.effectiveTokens))) : null),
-                  h('div', { className: 'cms-usage-right' },
-                    formatDurationCompact(autoReview.durationMs) ? h('span', null, formatDurationCompact(autoReview.durationMs)) : null,
-                    h('span', null, formatTokensCompact(autoReview.totals.totalTokens)))),
+            hasAutoReview ? h('div', { className: 'cms-obs-box cms-obs-review' },
+              h('div', { className: 'cms-obs-head', title: usageBreakdownTitle(t, autoReview.totals) },
+                h('span', { className: 'cms-obs-title', style: { color: C.warn } },
+                  h(Icon, { name: 'eye', size: 13 }),
+                  autoReview.runningCount > 0 ? h('span', { className: 'cms-dot-live' }) : null,
+                  h('span', null, t('usageAutoReview'))),
+                h('span', { className: 'cms-obs-summary' },
+                  h('span', null, t('usageAutoReviewCalls').replace('{count}', String(autoReview.calls))),
+                  autoReview.fallbackCount > 0 ? h(React.Fragment, null,
+                    h('span', { className: 'cms-obs-sep' }, '·'),
+                    h('span', { className: 'cms-obs-warn' }, t('usageAutoReviewFallback').replace('{count}', String(autoReview.fallbackCount)))) : null,
+                  autoReview.failedCount > 0 ? h(React.Fragment, null,
+                    h('span', { className: 'cms-obs-sep' }, '·'),
+                    h('span', { className: 'cms-obs-err' }, t('usageAutoReviewFailed').replace('{count}', String(autoReview.failedCount)))) : null,
+                  autoReview.totals.effectiveTokens > 0 ? h(React.Fragment, null,
+                    h('span', { className: 'cms-obs-sep' }, '·'),
+                    h('span', null, t('usageAutoReviewEffective').replace('{tokens}', formatTokensCompact(autoReview.totals.effectiveTokens)))) : null,
+                  formatDurationCompact(autoReview.durationMs) ? h(React.Fragment, null,
+                    h('span', { className: 'cms-obs-sep' }, '·'),
+                    h('span', null, formatDurationCompact(autoReview.durationMs))) : null,
+                  h('span', { className: 'cms-obs-sep' }, '·'),
+                  h('span', { className: 'cms-obs-total' }, formatTokensCompact(autoReview.totals.totalTokens)))),
+              autoReview.byModel.length > 0 ? h(React.Fragment, null,
+                h('div', { className: hasReviewIssues ? 'cms-tbl-head cms-tbl-grid-review-issues' : 'cms-tbl-head cms-tbl-grid-review' },
+                  h('span', null, t('usageColModel')),
+                  h('span', { className: 'cms-tbl-num' }, t('usageColCalls')),
+                  hasReviewIssues ? h('span', { className: 'cms-tbl-num' }, t('usageColIssues')) : null,
+                  h('span', { className: 'cms-tbl-num cms-tbl-col-opt' }, t('usageColDuration')),
+                  h('span', { className: 'cms-tbl-num' }, t('usageColTokens')),
+                  h('span', { className: 'cms-tbl-num cms-tbl-col-opt' }, t('usageColShare'))),
                 autoReview.byModel.map(item => {
                   const cross = data.root.route && !sameRouteIdentity(item, data.root.route)
+                  const hasItemIssue = item.fallbackCount > 0 || item.failedCount > 0
                   return h('div', {
                     key: routeKey(item),
-                    className: 'cms-usage-row',
-                    style: { marginInlineStart: '14px' },
+                    className: hasReviewIssues ? 'cms-tbl-row cms-tbl-grid-review-issues' : 'cms-tbl-row cms-tbl-grid-review',
                     title: item.provider + '/' + item.model + ' · ' + usageBreakdownTitle(t, item.totals),
                   },
                     h('div', { className: 'cms-usage-left' },
                       h('span', { className: item.runningCount > 0 ? 'cms-dot-live' : 'cms-dot-idle' }),
                       h('span', { className: 'cms-usage-name' }, item.provider + '/' + item.model),
-                      h('span', { className: 'cms-pill cms-pill-warn' }, t('usageAutoReviewCalls').replace('{count}', String(item.calls))),
-                      cross ? h('span', { className: 'cms-pill cms-pill-brand' }, t('usageCrossModel')) : null,
-                      item.fallbackCount > 0 ? h('span', { className: 'cms-pill cms-pill-warn' }, t('usageAutoReviewFallback').replace('{count}', String(item.fallbackCount))) : null,
-                      item.failedCount > 0 ? h('span', { className: 'cms-pill', style: { color: C.error, borderColor: C.error } }, t('usageAutoReviewFailed').replace('{count}', String(item.failedCount))) : null),
-                    h('div', { className: 'cms-usage-right' },
-                      formatDurationCompact(item.durationMs) ? h('span', null, formatDurationCompact(item.durationMs)) : null,
-                      h('span', null, formatTokensCompact(item.totals.totalTokens)),
-                      item.share !== null && autoReview.byModel.length > 1 ? h('span', { className: 'cms-pill' }, item.share + '%') : null))
-                })),
-              h('div', { style: { fontSize: type.meta, color: C.muted } }, t('usageAutoReviewHint'))) : null,
+                      cross ? h('span', { className: 'cms-cross-tag' }, t('usageCrossModel')) : null),
+                    h('span', { className: 'cms-tbl-num' }, t('usageAutoReviewCalls').replace('{count}', String(item.calls))),
+                    hasReviewIssues ? h('span', { className: 'cms-tbl-issues' },
+                      item.fallbackCount > 0 ? h('span', { className: 'cms-obs-warn' }, t('usageAutoReviewFallback').replace('{count}', String(item.fallbackCount))) : null,
+                      item.failedCount > 0 ? h('span', { className: 'cms-obs-err' }, t('usageAutoReviewFailed').replace('{count}', String(item.failedCount))) : null,
+                      !hasItemIssue ? h('span', { style: { color: C.muted } }, '—') : null) : null,
+                    h('span', { className: 'cms-tbl-num cms-tbl-col-opt' }, formatDurationCompact(item.durationMs) || '—'),
+                    h('span', { className: 'cms-tbl-tok' }, formatTokensCompact(item.totals.totalTokens)),
+                    h('span', { className: 'cms-tbl-num cms-tbl-col-opt' }, item.share !== null ? item.share + '%' : '—'))
+                })) : null,
+              h('div', { className: 'cms-obs-foot' }, t('usageAutoReviewHint'))) : null,
 
-            h('div', { className: 'cms-stack-sm' },
-              h('div', { style: { ...S.providerHeading, display: 'inline-flex', alignItems: 'center', gap: '5px' } },
-                h('span', { style: { color: C.ok, display: 'inline-flex' } }, h(Icon, { name: 'branch', size: 12 })),
-                h('span', null, t('usageMembers'))),
-              h('div', { className: 'cms-usage-list' },
-                h('div', { className: 'cms-usage-row', title: usageBreakdownTitle(t, data.root.totals) },
-                  h('div', { className: 'cms-usage-left' },
-                    h('span', { className: data.root.running ? 'cms-dot-live' : 'cms-dot-idle' }),
-                    h('span', { className: 'cms-usage-name' }, t('usageRootRole')),
-                    data.root.route ? h('span', { className: 'cms-pill', style: modelTagStyle(modelColors.get(routeKey(data.root.route))) }, shortModelName(data.root.route)) : null),
-                  h('div', { className: 'cms-usage-right' },
-                    formatDurationCompact(data.root.durationMs) ? h('span', null, formatDurationCompact(data.root.durationMs)) : null,
-                    h('span', null, formatTokensCompact(data.root.totals.totalTokens)))),
-                data.children.map(child => {
-                  const cross = child.route && data.root.route && !sameRouteIdentity(child.route, data.root.route)
-                  const name = child.name || child.label || child.id.replace(/^session-/, '').slice(0, 8)
-                  const modelColor = child.route ? modelColors.get(routeKey(child.route)) : undefined
-                  const modelText = child.mode === 'external'
-                    ? t('usageExternal')
-                    : child.failed
-                      ? t('usageReadFailed')
-                      : child.route ? shortModelName(child.route) : t('teamNoticeWaiting')
-                  return h('div', {
-                    key: child.id,
-                    className: 'cms-usage-row',
-                    style: child.depth > 1 ? { marginInlineStart: Math.min(3, child.depth - 1) * 14 + 'px' } : undefined,
-                    title: (child.route ? child.route.provider + '/' + child.route.model + ' · ' : '') + usageBreakdownTitle(t, child.totals),
-                  },
-                    h('div', { className: 'cms-usage-left' },
-                      h('span', { className: child.running ? 'cms-dot-live' : 'cms-dot-idle' }),
-                      child.depth > 1 ? h('span', { className: 'cms-pill' }, 'L' + child.depth) : null,
-                      h('span', { className: 'cms-usage-name' }, name),
-                      h('span', { className: 'cms-pill', style: modelTagStyle(modelColor) }, modelText),
-                      cross ? h('span', { className: 'cms-pill' }, t('usageCrossModel')) : null),
-                    h('div', { className: 'cms-usage-right' },
-                      formatDurationCompact(child.durationMs) ? h('span', null, formatDurationCompact(child.durationMs)) : null,
-                      h('span', null, child.mode === 'external' || child.failed ? '—' : formatTokensCompact(child.totals.totalTokens))))
-                }))),
+            h('div', { className: 'cms-obs-box' },
+              h('div', { className: 'cms-obs-head' },
+                h('span', { className: 'cms-obs-title' },
+                  h('span', { style: { color: C.ok, display: 'inline-flex' } }, h(Icon, { name: 'branch', size: 13 })),
+                  h('span', null, t('usageMembers'))),
+                h('span', { className: 'cms-obs-summary' }, String(1 + data.children.length))),
+              h('div', { className: 'cms-tbl-head cms-tbl-grid-member' },
+                h('span', null, t('usageColMember')),
+                h('span', { className: 'cms-tbl-num cms-tbl-col-opt' }, t('usageColUncached')),
+                h('span', { className: 'cms-tbl-num' }, t('usageColDuration')),
+                h('span', { className: 'cms-tbl-num' }, t('usageColTokens'))),
+              h('div', { className: 'cms-tbl-row cms-tbl-grid-member', title: usageBreakdownTitle(t, data.root.totals) },
+                h('div', { className: 'cms-usage-left' },
+                  h('span', { className: data.root.running ? 'cms-dot-live' : 'cms-dot-idle' }),
+                  h('span', { className: 'cms-usage-name' }, t('usageRootRole')),
+                  data.root.route ? h('span', { className: 'cms-pill', style: modelTagStyle(modelColors.get(routeKey(data.root.route))) }, disambiguatedModelLabel(data.root.route, allRoutes)) : null),
+                h('span', { className: 'cms-tbl-num cms-tbl-col-opt' }, formatTokensCompact(data.root.totals.effectiveTokens)),
+                h('span', { className: 'cms-tbl-num' }, formatDurationCompact(data.root.durationMs) || '—'),
+                h('span', { className: 'cms-tbl-tok' }, formatTokensCompact(data.root.totals.totalTokens))),
+              data.children.map(child => {
+                const cross = child.route && data.root.route && !sameRouteIdentity(child.route, data.root.route)
+                const name = child.name || child.label || child.id.replace(/^session-/, '').slice(0, 8)
+                const modelColor = child.route ? modelColors.get(routeKey(child.route)) : undefined
+                const modelText = child.mode === 'external'
+                  ? t('usageExternal')
+                  : child.failed
+                    ? t('usageReadFailed')
+                    : child.route ? disambiguatedModelLabel(child.route, allRoutes) : t('teamNoticeWaiting')
+                const unavailable = child.mode === 'external' || child.failed
+                return h('div', {
+                  key: child.id,
+                  className: 'cms-tbl-row cms-tbl-grid-member',
+                  title: (child.route ? child.route.provider + '/' + child.route.model + ' · ' : '') + usageBreakdownTitle(t, child.totals),
+                },
+                  h('div', { className: 'cms-usage-left', style: child.depth > 1 ? { paddingInlineStart: Math.min(3, child.depth - 1) * 14 + 'px' } : undefined },
+                    h('span', { className: child.running ? 'cms-dot-live' : 'cms-dot-idle' }),
+                    child.depth > 1 ? h('span', { className: 'cms-pill' }, 'L' + child.depth) : null,
+                    h('span', { className: 'cms-usage-name' }, name),
+                    h('span', { className: 'cms-pill', style: modelTagStyle(modelColor) }, modelText),
+                    cross ? h('span', { className: 'cms-cross-tag' }, t('usageCrossModel')) : null),
+                  h('span', { className: 'cms-tbl-num cms-tbl-col-opt' }, unavailable ? '—' : formatTokensCompact(child.totals.effectiveTokens)),
+                  h('span', { className: 'cms-tbl-num' }, formatDurationCompact(child.durationMs) || '—'),
+                  h('span', { className: 'cms-tbl-tok' }, unavailable ? '—' : formatTokensCompact(child.totals.totalTokens)))
+              })),
             data.truncated ? h(Note, { icon: 'info' }, t('usageTruncated')) : null,
           ) : null,
         ) : null,
       )
     }
 
-    function ObserveTeam({ sessionId, useProjection, notifications, noticeScope }) {
+    function ObserveTeam({ ctx, sessionId, useProjection, notifications, noticeScope }) {
       const enabled = useProjection('agentTeam', team => team?.enabled)
       const catalog = useProjection('subagentCatalog')
       const preference = useSource(noticeScope)
-      const canNotify = preference.status === 'ready' && preference.value?.muteTeamNotice !== true
+      const mirror = useMemo(() => ctx.configForms.describe(), [ctx])
       useEffect(() => {
-        notifications.observe(sessionId, canNotify ? enabled : false, catalog)
-      }, [notifications, sessionId, canNotify, enabled, catalog])
-      useEffect(() => () => notifications.unobserve(sessionId), [notifications, sessionId])
+        void mirror.ensure()
+      }, [mirror])
+      const muted = preference.status === 'ready' && preference.value?.muteTeamNotice === true
+      const preferenceResolved = preference.status === 'ready' || preference.status === 'unavailable'
+      useEffect(() => {
+        // Wait until preference loads before observing so newly spawned members are never
+        // silently swallowed into `seen` while `noticeScope` is still in `loading`.
+        if (!preferenceResolved) return
+        notifications.observe(sessionId, muted ? false : enabled, catalog)
+      }, [notifications, sessionId, preferenceResolved, muted, enabled, catalog])
       return null
     }
 
-    function useTeamParentModel(sessionId, refreshKey) {
+    function useTeamParentModel(sessionId, refreshKey, { disabled = false, fallbackModel = '' } = {}) {
       const [result, setResult] = useState(null)
       useEffect(() => {
+        if (disabled || !sessionId) return
         const controller = new AbortController()
         fetchModelSummary(TEAM_MODELS_ROUTE, new URLSearchParams({ sessionId }), controller.signal).then(data => {
           if (controller.signal.aborted) return
           const model = data?.ok ? routeLabel(data.parentRoute) : ''
-          setResult(previous => ({ refreshKey, model: data?.ok ? model : previous?.model || '', failed: !data?.ok }))
+          setResult(previous => ({ refreshKey, model: data?.ok ? (model || fallbackModel) : (previous?.model || fallbackModel), failed: !data?.ok }))
         })
         return () => controller.abort()
-      }, [sessionId, refreshKey])
+      }, [sessionId, refreshKey, disabled, fallbackModel])
+      if (disabled) return { model: fallbackModel, pending: false, failed: false }
       const pending = result?.refreshKey !== refreshKey
-      return { model: result?.model, pending, failed: !pending && result.failed }
+      return { model: result?.model || fallbackModel, pending: pending && !fallbackModel, failed: !pending && result.failed && !fallbackModel }
     }
 
-    function useTeamMemberModels(sessionId, members, refreshKey) {
+    function useTeamMemberModels(sessionId, members, refreshKey, { disabled = false } = {}) {
       const [snapshot, setSnapshot] = useState(() => ({ modelById: new Map(), key: null }))
       const known = useRef(new Map())
       const failures = useRef(new Set())
       const lastRefresh = useRef(new Map())
-      const key = JSON.stringify([refreshKey, members.filter(row => row.mode !== 'external').map(row => row.id)])
+      const membersRef = useRef(members)
+      membersRef.current = members
+      const key = JSON.stringify([
+        refreshKey,
+        members.filter(row => row.mode !== 'external').map(row => row.id),
+        members.map(row => row?.fallbackRoute ? routeKey(row.fallbackRoute) : ''),
+      ])
       useEffect(() => {
+        for (const member of membersRef.current) {
+          if (member?.id && member.fallbackRoute && !known.current.has(member.id)) {
+            known.current.set(member.id, member.fallbackRoute)
+          }
+        }
+        if (disabled || !sessionId) {
+          setSnapshot({ key, waiting: new Set(), failed: new Set(), modelById: new Map(known.current) })
+          return
+        }
         const controller = new AbortController()
         const [, ids] = JSON.parse(key)
         let timer
@@ -2178,13 +2447,19 @@ window.__ModuleLoader__.load({
             waiting.push(...result.waiting)
           }
           const pending = waiting.length > 0 && ++attempts < 8
-          const failed = new Set(ids.filter(id => failures.current.has(id)))
+          if (!pending && waiting.length > 0) {
+            // Keep timed-out members visible as unavailable instead of letting them vanish from the list.
+            for (const id of waiting) {
+              if (!known.current.has(id)) failures.current.add(id)
+            }
+          }
+          const failed = new Set(ids.filter(id => failures.current.has(id) && !known.current.has(id)))
           setSnapshot({ key, waiting: new Set(pending ? waiting : []), failed, modelById: new Map(known.current) })
           if (pending) timer = setTimeout(() => { void poll(waiting) }, 1200)
         }
         void poll(teamMemberLookupIds(ids, known.current, refreshKey, lastRefresh.current))
         return () => { controller.abort(); clearTimeout(timer) }
-      }, [sessionId, key, refreshKey])
+      }, [sessionId, key, refreshKey, disabled])
       const checked = snapshot.key === key
       return { modelById: snapshot.modelById, checked, waiting: checked ? snapshot.waiting : null, failed: checked ? snapshot.failed : null }
     }
@@ -2216,11 +2491,13 @@ window.__ModuleLoader__.load({
         saving, error, setMuted }
     }
 
-    function TeamNoticePreference({ t, noticeScope }) {
+    function TeamNoticePreference({ t, noticeScope, onPreview }) {
       const preference = useTeamNoticePreference(noticeScope, t)
       return h(Card, { title: t('teamNoticePreference'), hint: t('teamNoticePreferenceHint'), icon: 'bell', accent: C.warn },
         h(Toggle, { label: t('teamNoticeToggle'), checked: !preference.muted, disabled: !preference.writable || preference.saving,
           onChange: enabled => { void preference.setMuted(!enabled) } }),
+        onPreview ? h('div', { style: S.row },
+          h(Button, { icon: 'window', onClick: onPreview }, t('teamNoticePreview'))) : null,
         h(LiveNote, { error: true, text: preference.error }))
     }
 
@@ -2253,7 +2530,7 @@ window.__ModuleLoader__.load({
         h(LiveNote, { error: true, text: error }))
     }
 
-    function ComposerQuickEntry({ ctx, t, sessionId, useProjection, useSession, openSettings }) {
+    function ComposerQuickEntry({ ctx, t, sessionId, useProjection, useSession, openSettings, notifications }) {
       const isChild = useSession(state => state.subagent !== null)
       const teamEnabled = useProjection('agentTeam', team => team?.enabled === true)
       const catalogCount = useProjection('subagentCatalog', list => Array.isArray(list) ? list.length : 0)
@@ -2261,16 +2538,20 @@ window.__ModuleLoader__.load({
       const sessionRoute = useProjection('modelSelection', sel => sel?.pending ?? sel?.lastUsed ?? null)
       const nativeScope = useMemo(() => ctx.configForms.get(NATIVE_MODEL_CONFIG), [ctx])
       const limitsScope = useMemo(() => ctx.configForms.get(NATIVE_SUBAGENT_CONFIG), [ctx])
+      const reviewScope = useMemo(() => ctx.configForms.get(NATIVE_AUTO_REVIEW_CONFIG), [ctx])
+      const auxScope = useMemo(() => ctx.configForms.get(NATIVE_AUXILIARY_CONFIG), [ctx])
       const pluginScope = useMemo(() => ctx.configForms.get(CONFIG), [ctx])
       const mirror = useMemo(() => ctx.configForms.describe(), [ctx])
       const nativeSnap = useSource(nativeScope)
       const limitsSnap = useSource(limitsScope)
+      const reviewSnap = useSource(reviewScope)
+      const auxSnap = useSource(auxScope)
       const pluginSnap = useSource(pluginScope)
       const [open, setOpen] = useState(false)
       const [tab, setTab] = useState('settings')
       const [usageRefresh, setUsageRefresh] = useState(0)
       const [pos, setPos] = useState(null)
-      const [catalog, setCatalog] = useState({ groups: [], loading: false, loaded: false })
+      const [catalog, setCatalog] = useState({ groups: [], default: null, auxiliaryAutomatic: null, loading: false, loaded: false })
       const [saving, setSaving] = useState(false)
       const [confirmDisable, setConfirmDisable] = useState(false)
       const [feedback, setFeedback] = useState({ ok: '', error: '' })
@@ -2302,7 +2583,13 @@ window.__ModuleLoader__.load({
         try {
           const res = await ctx.remote.models.catalog()
           if (!alive.current) return
-          if (res?.ok) setCatalog({ groups: res.value.groups || [], loading: false, loaded: true })
+          if (res?.ok) setCatalog({
+            groups: res.value.groups || [],
+            default: res.value.default || null,
+            auxiliaryAutomatic: res.value.auxiliaryAutomatic ?? null,
+            loading: false,
+            loaded: true,
+          })
           else {
             setCatalog(prev => ({ ...prev, loading: false }))
             setFeedback({ ok: '', error: res?.error?.message || t('error') })
@@ -2359,10 +2646,13 @@ window.__ModuleLoader__.load({
       const allow = allowlistValue(nativeSnap.value || {})
       const limits = limitsValue(limitsSnap.value || {})
       const defaultEffort = defaultReasoningValue(pluginSnap.value || {})
-      const review = autoReviewValue(pluginSnap.value || {})
+      const review = nativeAutoReviewValue(reviewSnap.value || {})
+      const sharedAux = sharedAuxiliaryValue(auxSnap.value || {})
+      const reviewFallback = autoReviewFallbackValue(pluginSnap.value || {})
       const nativeWritable = nativeSnap.status === 'ready' && nativeSnap.writable
+      const reviewWritable = reviewSnap.status === 'ready' && reviewSnap.writable
       const pluginWritable = pluginSnap.status === 'ready' && pluginSnap.writable
-      const agentTeamsRemote = ctx.get('remote.agentTeams')
+      const agentTeamsRemote = ctx.get('remote:agentTeams') ?? ctx.get('remote.agentTeams')
       const canToggleTeam = typeof agentTeamsRemote?.setEnabled === 'function'
 
       const mutateNative = async ops => {
@@ -2371,6 +2661,20 @@ window.__ModuleLoader__.load({
         setSaving(true); setFeedback({ ok: '', error: '' })
         try {
           if (acceptedWrite(await nativeScope.mutate(ops, current.revision))) showOk(t('saved'))
+          else setFeedback({ ok: '', error: t('refused') })
+        } catch (err) {
+          setFeedback({ ok: '', error: err?.message || t('error') })
+        } finally {
+          if (alive.current) setSaving(false)
+        }
+      }
+
+      const mutateReview = async ops => {
+        const current = reviewScope.getSnapshot()
+        if (saving || current.status !== 'ready' || !current.writable || !ops.length) return
+        setSaving(true); setFeedback({ ok: '', error: '' })
+        try {
+          if (acceptedWrite(await reviewScope.mutate(ops, current.revision))) showOk(t('saved'))
           else setFeedback({ ok: '', error: t('refused') })
         } catch (err) {
           setFeedback({ ok: '', error: err?.message || t('error') })
@@ -2437,41 +2741,28 @@ window.__ModuleLoader__.load({
       const selectAutoReview = async raw => {
         const parsed = autoReviewFromSelectValue(raw)
         if (!parsed) return
-        const current = pluginScope.getSnapshot()
+        const current = reviewScope.getSnapshot()
         if (saving || current.status !== 'ready' || !current.writable) return
-        const before = autoReviewValue(current.value || {})
-        const nextRoute = parsed.autoReviewMode === 'custom'
-          ? { provider: parsed.autoReviewProvider, model: parsed.autoReviewModel }
-          : parsed.autoReviewMode === 'subagent' && summary.configured
-            ? { provider: nativeSnap.value.defaultModel.provider, model: nativeSnap.value.defaultModel.model }
-            : sessionRoute
-        const nextEffort = compatibleEffort(catalog, nextRoute, before.autoReviewReasoningEffort)
+        const before = nativeAutoReviewValue(current.value || {})
+        const nextRoute = resolveAuxiliaryPreviewRoute(parsed, sharedAux, catalog, sessionRoute)
+        const nextEffort = compatibleEffort(catalog, nextRoute, before.reasoningEffort)
         const after = {
-          autoReviewMode: parsed.autoReviewMode,
-          autoReviewProvider: parsed.autoReviewProvider ?? before.autoReviewProvider,
-          autoReviewModel: parsed.autoReviewModel ?? before.autoReviewModel,
-          autoReviewReasoningEffort: nextEffort,
-          autoReviewFallback: before.autoReviewFallback,
+          mode: parsed.mode,
+          provider: parsed.provider,
+          model: parsed.model,
+          reasoningEffort: nextEffort,
         }
-        const ops = autoReviewOps(before, after)
-        if (!ops.length) return
-        setSaving(true); setFeedback({ ok: '', error: '' })
-        try {
-          if (acceptedWrite(await pluginScope.mutate(ops, current.revision))) showOk(t('saved'))
-          else setFeedback({ ok: '', error: t('refused') })
-        } catch (err) {
-          setFeedback({ ok: '', error: err?.message || t('error') })
-        } finally {
-          if (alive.current) setSaving(false)
-        }
+        const ops = nativeAutoReviewOps(before, after)
+        await mutateReview(ops)
       }
 
       const selectAutoReviewEffort = async effort => {
-        await mutatePlugin([{ op: 'set', path: ['autoReviewReasoningEffort'], value: effort }])
+        const op = effort ? { op: 'set', path: ['reasoningEffort'], value: effort } : { op: 'unset', path: ['reasoningEffort'] }
+        await mutateReview([op])
       }
 
       const toggleAutoReviewFallback = async () => {
-        await mutatePlugin([{ op: 'set', path: ['autoReviewFallback'], value: !review.autoReviewFallback }])
+        await mutatePlugin([{ op: 'set', path: ['autoReviewFallback'], value: !reviewFallback }])
       }
 
       const toggleAllowSelection = () => {
@@ -2503,7 +2794,7 @@ window.__ModuleLoader__.load({
       const selectedRouteKey = summary.configured ? routeKey({ provider: nativeSnap.value.defaultModel.provider, model: nativeSnap.value.defaultModel.model }) : ''
       const knownInCatalog = !selectedRouteKey || catalog.groups.some(g => (g.models || []).some(m => routeKey({ provider: g.id, model: m.id }) === selectedRouteKey))
       const selectedReviewKey = autoReviewSelectValue(review)
-      const reviewCustomInCatalog = !selectedReviewKey || selectedReviewKey === '__subagent__'
+      const reviewCustomInCatalog = !selectedReviewKey || selectedReviewKey === '__auxiliary__'
         || catalog.groups.some(g => (g.models || []).some(m => routeKey({ provider: g.id, model: m.id }) === selectedReviewKey))
       const defaultEffortRoute = summary.configured
         ? { provider: nativeSnap.value.defaultModel.provider, model: nativeSnap.value.defaultModel.model }
@@ -2514,18 +2805,23 @@ window.__ModuleLoader__.load({
           ? t('reasoningEffortModelDefaultNamed').replace('{effort}', defaultEffortInfo.efforts.find(e => e.id === defaultEffortInfo.defaultEffort)?.name || defaultEffortInfo.defaultEffort)
           : t('reasoningEffortModelDefault'))
         : t('reasoningEffortInheritParent')
-      const reviewEffortRoute = review.autoReviewMode === 'custom' && review.autoReviewProvider && review.autoReviewModel
-        ? { provider: review.autoReviewProvider, model: review.autoReviewModel }
-        : review.autoReviewMode === 'subagent' && summary.configured
-          ? { provider: nativeSnap.value.defaultModel.provider, model: nativeSnap.value.defaultModel.model }
-          : sessionRoute
+      const reviewEffortRoute = resolveAuxiliaryPreviewRoute(review, sharedAux, catalog, sessionRoute)
       const reviewEffortInfo = reasoningChoicesFor(catalog, reviewEffortRoute)
-      const reviewEffortDefault = reviewEffortInfo.defaultEffort
-        ? t('reasoningEffortModelDefaultNamed').replace('{effort}', reviewEffortInfo.efforts.find(e => e.id === reviewEffortInfo.defaultEffort)?.name || reviewEffortInfo.defaultEffort)
-        : t('reasoningEffortModelDefault')
-      const reviewSubagentLabel = summary.configured
-        ? t('quickAutoReviewSubagent') + ' (' + summary.shortModel + ')'
-        : t('quickAutoReviewSubagent')
+      const inheritedAuxEffort = review.mode === 'auxiliary' && sharedAux.reasoningEffort
+        ? (reviewEffortInfo.efforts.find(e => e.id === sharedAux.reasoningEffort)?.name || sharedAux.reasoningEffort)
+        : ''
+      const reviewEffortDefault = inheritedAuxEffort
+        ? t('autoReviewEffortInheritAuxiliary').replace('{effort}', inheritedAuxEffort)
+        : (reviewEffortInfo.defaultEffort
+          ? t('reasoningEffortModelDefaultNamed').replace('{effort}', reviewEffortInfo.efforts.find(e => e.id === reviewEffortInfo.defaultEffort)?.name || reviewEffortInfo.defaultEffort)
+          : t('reasoningEffortModelDefault'))
+      const auxPreviewRoute = resolveAuxiliaryPreviewRoute({ mode: 'auxiliary' }, sharedAux, catalog, null)
+      const auxAutoPrimary = sharedAux.mode === 'automatic' && catalog?.auxiliaryAutomatic === 'primary'
+      const reviewAuxLabel = auxPreviewRoute
+        ? t('quickAutoReviewAuxiliary') + ' (' + shortModelName(auxPreviewRoute) + ')'
+        : auxAutoPrimary
+          ? t('quickAutoReviewAuxiliary') + ' (' + t('auxiliaryAutoPrimary') + ')'
+          : t('quickAutoReviewAuxiliary')
       const chipText = t(summary.teamEnabled ? 'quickChipTeamPrefix' : 'quickChipPrefix') + (summary.configured ? summary.shortModel : t('quickChipParent'))
       const usageModelColors = buildModelColorMap(usage.data)
       const usageAllRoutes = usage.data
@@ -2534,10 +2830,14 @@ window.__ModuleLoader__.load({
       const tooltipParts = [
         t('quickChipTooltip'),
         summary.configured ? summary.fullRoute : t('parent'),
-        review.autoReviewMode === 'custom' && review.autoReviewProvider && review.autoReviewModel
-          ? t('quickAutoReviewModel') + ': ' + review.autoReviewProvider + '/' + review.autoReviewModel
-          : review.autoReviewMode === 'subagent'
-            ? t('quickAutoReviewModel') + ': ' + (summary.configured ? summary.fullRoute : t('quickAutoReviewSubagent'))
+        review.mode === 'custom' && review.provider && review.model
+          ? t('quickAutoReviewModel') + ': ' + review.provider + '/' + review.model
+          : review.mode === 'auxiliary'
+            ? t('quickAutoReviewModel') + ': ' + (auxPreviewRoute
+              ? auxPreviewRoute.provider + '/' + auxPreviewRoute.model
+              : auxAutoPrimary
+                ? t('auxiliaryAutoPrimary')
+                : t('quickAutoReviewAuxiliary'))
             : '',
         t(summary.teamEnabled ? 'quickChipTeamOn' : 'quickChipTeamOff'),
       ].filter(Boolean)
@@ -2633,34 +2933,34 @@ window.__ModuleLoader__.load({
                       id: reviewSelectId,
                       className: 'cms-q-select',
                       value: selectedReviewKey,
-                      disabled: !pluginWritable || saving,
+                      disabled: !reviewWritable || saving,
                       onChange: e => { void selectAutoReview(e.target.value) },
                     },
-                      h(Option, { value: '' }, t('quickAutoReviewSession')),
-                      h(Option, { value: '__subagent__' }, reviewSubagentLabel),
-                      selectedReviewKey && selectedReviewKey !== '__subagent__' && !reviewCustomInCatalog
-                        ? h(Option, { value: selectedReviewKey }, review.autoReviewProvider + '/' + review.autoReviewModel) : null,
+                      h(Option, { value: '' }, t('quickAutoReviewPrimary')),
+                      h(Option, { value: '__auxiliary__' }, reviewAuxLabel),
+                      selectedReviewKey && selectedReviewKey !== '__auxiliary__' && !reviewCustomInCatalog
+                        ? h(Option, { value: selectedReviewKey }, review.provider + '/' + review.model) : null,
                       catalog.groups.map(g => h(OptGroup, { key: g.id, label: g.name || g.id }, (g.models || []).map(m =>
                         h(Option, { key: routeKey({ provider: g.id, model: m.id }), value: routeKey({ provider: g.id, model: m.id }) },
                           (m.name || m.id) + ' · ' + g.id + '/' + m.id))))),
-                    (reviewEffortInfo.supported || review.autoReviewReasoningEffort) ? h('div', { className: 'cms-q-subrow' },
+                    (reviewEffortInfo.supported || review.reasoningEffort) ? h('div', { className: 'cms-q-subrow' },
                       h('label', { htmlFor: reviewEffortId, className: 'cms-q-sublabel' }, t('quickReasoningEffort')),
                       h('select', {
                         id: reviewEffortId,
                         className: 'cms-q-select cms-q-select-sm',
-                        value: review.autoReviewReasoningEffort,
-                        disabled: !pluginWritable || saving,
+                        value: review.reasoningEffort,
+                        disabled: !reviewWritable || saving,
                         onChange: e => { void selectAutoReviewEffort(e.target.value) },
                       },
                         h(Option, { value: '' }, reviewEffortDefault),
-                        review.autoReviewReasoningEffort && !reviewEffortInfo.efforts.some(e => e.id === review.autoReviewReasoningEffort)
-                          ? h(Option, { value: review.autoReviewReasoningEffort }, review.autoReviewReasoningEffort + ' · ' + t('reasoningEffortIncompatibleShort')) : null,
+                        review.reasoningEffort && !reviewEffortInfo.efforts.some(e => e.id === review.reasoningEffort)
+                          ? h(Option, { value: review.reasoningEffort }, review.reasoningEffort + ' · ' + t('reasoningEffortIncompatibleShort')) : null,
                         reviewEffortInfo.efforts.map(e => h(Option, { key: e.id, value: e.id }, effortOptionLabel(e))))) : null,
                     h('div', { className: 'cms-q-subrow' },
                       h('span', { className: 'cms-q-sublabel' }, t('quickAutoReviewFallback')),
                       h('button', {
                         type: 'button', role: 'switch',
-                        'aria-checked': review.autoReviewFallback ? 'true' : 'false',
+                        'aria-checked': reviewFallback ? 'true' : 'false',
                         'aria-label': t('quickAutoReviewFallback'),
                         className: 'cms-q-switch',
                         disabled: !pluginWritable || saving,
@@ -2805,7 +3105,31 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'cms-q-card-title' },
                         h('span', { style: { color: C.ok, display: 'inline-flex' } }, h(Icon, { name: 'branch', size: 12 })),
                         h('span', null, t('usageMembers'))),
-                      h('span', { className: 'cms-q-tag cms-q-tag-fixed' }, String(1 + usage.data.children.length))),
+                      h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
+                        notifications && (usage.data.children.length > 0 || teamEnabled) ? h('button', {
+                          type: 'button',
+                          className: 'cms-q-iconbtn',
+                          style: { width: '20px', height: '20px' },
+                          title: t('teamNoticeOpenFloat'),
+                          'aria-label': t('teamNoticeOpenFloat'),
+                          onClick: () => {
+                            const members = usage.data.children.map(child => ({
+                              id: child.id,
+                              name: child.name,
+                              label: child.label,
+                              mode: child.mode,
+                              fallbackRoute: child.route || null,
+                            }))
+                            closePopover(false)
+                            notifications.open({
+                              sessionId,
+                              members,
+                              fallbackParent: routeLabel(usage.data.root.route || sessionRoute),
+                              manual: true,
+                            })
+                          },
+                        }, h(Icon, { name: 'window', size: 12 })) : null,
+                        h('span', { className: 'cms-q-tag cms-q-tag-fixed' }, String(1 + usage.data.children.length)))),
                     h('div', { className: 'cms-q-urow', title: usageBreakdownTitle(t, usage.data.root.totals) },
                       h('div', { className: 'cms-q-urow-main' },
                         h('span', { className: 'cms-q-uleft' },
@@ -2844,12 +3168,12 @@ window.__ModuleLoader__.load({
     }
 
     function TeamNotice({ t, notice, close, openSettings, noticeScope }) {
-      const { sessionId, members } = notice
+      const { sessionId, members = [], preview = false, fallbackParent = '' } = notice
       const [refreshKey, setRefreshKey] = useState(0)
-      const parent = useTeamParentModel(sessionId, refreshKey)
-      const { modelById, checked, waiting, failed } = useTeamMemberModels(sessionId, members, refreshKey)
-      const refreshing = refreshKey > 0 && (parent.pending || !checked)
-      const loadFailed = parent.failed || failed?.size > 0
+      const parent = useTeamParentModel(sessionId, refreshKey, { disabled: preview, fallbackModel: fallbackParent })
+      const { modelById, checked, waiting, failed } = useTeamMemberModels(sessionId, members, refreshKey, { disabled: preview })
+      const refreshing = !preview && refreshKey > 0 && (parent.pending || !checked)
+      const loadFailed = !preview && (parent.failed || failed?.size > 0)
 
       const id = useId()
       const card = useRef(null)
@@ -2942,6 +3266,17 @@ window.__ModuleLoader__.load({
         setDragPos(null)
         saveDragPos(null)
       }
+      const errorText = preference.error || (navigationFailed ? t('teamNoticeNavError') : '') || (loadFailed ? t('teamNoticeRefreshFailed') : '')
+      useEffect(() => {
+        if (!dragPos) return
+        const rect = card.current?.getBoundingClientRect?.()
+        if (!rect) return
+        setDragPos(prev => {
+          if (!prev) return null
+          const clamped = clampNoticePosition(prev, rect, { width: window.innerWidth, height: window.innerHeight })
+          return clamped.left === prev.left && clamped.top === prev.top ? prev : clamped
+        })
+      }, [!!dragPos, errorText, members.length])
       const dismiss = () => {
         if (card.current?.contains(document.activeElement) && focusBefore.current?.isConnected) {
           focusBefore.current.focus({ preventScroll: true })
@@ -2949,59 +3284,70 @@ window.__ModuleLoader__.load({
         close(sessionId)
       }
       const mute = async () => { if (await preference.setMuted(true)) dismiss() }
-      const position = { position: 'fixed', inset: 'auto',
+      const position = {
         ...(dragPos
           ? { left: dragPos.left + 'px', top: dragPos.top + 'px', right: 'auto' }
           : { top: 'max(52px, env(safe-area-inset-top))', right: '16px' }),
-        margin: 0, inlineSize: 'min(340px, calc(100% - 32px))', maxBlockSize: 'calc(100% - 68px)', overflow: 'auto',
-        boxSizing: 'border-box', padding: '12px 14px', pointerEvents: 'auto', overflowWrap: 'anywhere',
-        color: C.text, background: C.surface, border: '0.5px solid ' + C.border, borderRadius: C.radiusLg,
-        boxShadow: 'var(--dsw-elevation-soft)', fontSize: type.detail, lineHeight: 1.45, scrollbarGutter: 'stable',
-        userSelect: dragging ? 'none' : undefined }
-      const row = (label, model, key) => h('div', { key, style: { display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 3fr)', gap: '8px' } },
-        h('dt', { style: { fontWeight: 500, minWidth: 0, color: C.text } }, label),
-        h('dd', { style: { margin: 0, minWidth: 0, color: C.muted } }, model))
-      const headerButton = { ...S.button, height: '26px', minInlineSize: '26px', padding: '0 6px' }
-      return h('section', { ref: card, popover: 'manual', style: position, 'aria-labelledby': id,
-        onKeyDown: event => { if (event.key === 'Escape' && !preference.saving) { event.preventDefault(); event.stopPropagation(); dismiss() } } },
-        h('div', {
-          title: t('teamNoticeDragHint'),
-          onPointerDown: startDrag,
-          onDoubleClick: resetDragPos,
-          style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
-            cursor: dragging ? 'grabbing' : 'grab', userSelect: 'none', touchAction: 'none' },
-        },
-          h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', minWidth: 0 } },
-            h('span', { style: { color: C.muted, display: 'inline-flex', opacity: 0.7 } }, h(Icon, { name: 'grip', size: 13 })),
-            h('h2', { id, style: S.teamNoticeTitle }, t('teamNoticeTitle'))),
-          h('div', { style: { display: 'flex', flex: '0 0 auto', gap: '4px' } },
-            h('button', { type: 'button', 'aria-label': t('teamNoticeRefresh'), 'aria-disabled': refreshing,
-              title: t(refreshing ? 'teamNoticeRefreshing' : 'teamNoticeRefresh'),
-              className: 'cms-btn',
-              style: { ...headerButton, ...(refreshing ? S.disabled : {}) },
-              onClick: () => { if (!refreshing) setRefreshKey(key => key + 1) } }, h(Icon, { name: 'refresh', size: 14 })),
-            h('button', { type: 'button', onClick: dismiss, disabled: preference.saving, 'aria-label': t('teamNoticeClose'),
-              title: t('teamNoticeClose'), className: 'cms-btn', style: headerButton }, h(Icon, { name: 'close', size: 14 })))),
-        h('dl', { tabIndex: 0, 'aria-label': t('teamNoticeList'), 'aria-busy': refreshing,
-          style: { display: 'grid', gap: '5px', margin: '10px 0',
-            maxBlockSize: 'min(148px, 28vh)', overflowY: 'auto', overscrollBehavior: 'contain', paddingInlineEnd: '2px' } },
-          row(t('teamNoticeMain'), parent.model || t(parent.pending ? 'teamNoticeWaiting' : 'teamNoticeUnavailable'), 'lead'),
-          members.map(member => {
-            const model = routeLabel(modelById.get(member.id))
-            const pending = member.mode !== 'external' && (!waiting || waiting.has(member.id))
-            const unavailable = failed?.has(member.id)
-            if (!model && !pending && !unavailable) return null
-            return row(member.name || member.label || member.id.replace(/^session-/, '').slice(0, 8),
-              model || t(unavailable ? 'teamNoticeUnavailable' : 'teamNoticeWaiting'), member.id)
-          })),
-        h('div', { style: S.row },
-          openSettings ? h(Button, { primary: true, onClick: () => {
-            if (openSettings(sessionId)) close(sessionId)
-            else setNavigationFailed(true)
-          } }, t('teamNoticeSettings')) : null,
-          h(Button, { onClick: mute, disabled: preference.saving || !preference.writable }, t('teamNoticeMute'))),
-        h(LiveNote, { error: true,
-          text: preference.error || (navigationFailed ? t('teamNoticeNavError') : '') || (loadFailed ? t('teamNoticeRefreshFailed') : '') }))
+        userSelect: dragging ? 'none' : undefined,
+      }
+      const row = (label, model, state, key) => h('div', { key, className: 'cms-tn-row' },
+        h('dt', { className: 'cms-tn-member', title: label }, label),
+        h('dd', {
+          className: state === 'error' ? 'cms-tn-model cms-tn-model-err' : state === 'muted' ? 'cms-tn-model cms-tn-model-muted' : 'cms-tn-model',
+          title: model,
+        }, model))
+      return h(React.Fragment, null,
+        h('style', null, NOTICE_CSS),
+        h('section', { ref: card, popover: 'manual', className: 'cms-tn-card', style: position, 'aria-labelledby': id,
+          onKeyDown: event => { if (event.key === 'Escape' && !preference.saving) { event.preventDefault(); event.stopPropagation(); dismiss() } } },
+          h('div', {
+            className: 'cms-tn-head',
+            title: t('teamNoticeDragHint'),
+            onPointerDown: startDrag,
+            onDoubleClick: resetDragPos,
+            style: { cursor: dragging ? 'grabbing' : 'grab' },
+          },
+            h('div', { className: 'cms-tn-title-wrap' },
+              h('span', { style: { color: C.muted, display: 'inline-flex', opacity: 0.65 } }, h(Icon, { name: 'grip', size: 13 })),
+              h('span', { className: 'cms-tn-dot', 'aria-hidden': true }),
+              h('h2', { id, className: 'cms-tn-title' }, t('teamNoticeTitle')),
+              preview ? h('span', { className: 'cms-pill', style: { marginLeft: '2px', fontSize: '10px', lineHeight: '15px', padding: '0 5px' } }, t('teamNoticePreviewTag')) : null),
+            h('div', { className: 'cms-tn-actions-head' },
+              !preview ? h('button', { type: 'button', 'aria-label': t('teamNoticeRefresh'), 'aria-disabled': refreshing ? 'true' : undefined,
+                title: t(refreshing ? 'teamNoticeRefreshing' : 'teamNoticeRefresh'),
+                className: 'cms-tn-iconbtn',
+                onClick: () => { if (!refreshing) setRefreshKey(key => key + 1) } }, h(Icon, { name: 'refresh', size: 13 })) : null,
+              h('button', { type: 'button', onClick: dismiss, disabled: preference.saving, 'aria-label': t('teamNoticeClose'),
+                title: t('teamNoticeClose'), className: 'cms-tn-iconbtn' }, h(Icon, { name: 'close', size: 13 })))),
+          h('div', { className: 'cms-tn-body' },
+            h('dl', { tabIndex: 0, 'aria-label': t('teamNoticeList'), 'aria-busy': refreshing, className: 'cms-tn-list' },
+              row(
+                t('teamNoticeMain'),
+                parent.model || t(parent.pending ? 'teamNoticeWaiting' : 'teamNoticeUnavailable'),
+                parent.model ? 'ok' : parent.pending ? 'muted' : 'error',
+                'lead',
+              ),
+              members.map(member => {
+                const model = member.previewText || routeLabel(modelById.get(member.id) || member.fallbackRoute)
+                const pending = !preview && member.mode !== 'external' && (!waiting || waiting.has(member.id))
+                const unavailable = !preview && failed?.has(member.id)
+                if (!model && !pending && !unavailable) return null
+                return row(
+                  member.name || member.label || member.id.replace(/^session-/, '').slice(0, 8),
+                  model || t(unavailable ? 'teamNoticeUnavailable' : 'teamNoticeWaiting'),
+                  model ? (member.previewMuted ? 'muted' : 'ok') : unavailable ? 'error' : 'muted',
+                  member.id,
+                )
+              })),
+            h('div', { className: 'cms-tn-foot' },
+              openSettings && !preview ? h('button', { type: 'button', className: 'cms-tn-btn cms-tn-btn-primary', onClick: () => {
+                if (openSettings(sessionId)) close(sessionId)
+                else setNavigationFailed(true)
+              } }, t('teamNoticeSettings')) : null,
+              h('button', { type: 'button', className: 'cms-tn-btn', onClick: mute, disabled: preference.saving || !preference.writable }, t('teamNoticeMute'))),
+            errorText ? h('div', { role: 'status', className: 'cms-tn-alert' },
+              h('span', { style: { display: 'inline-flex', marginTop: '1px', flex: '0 0 auto' } }, h(Icon, { name: 'info', size: 13 })),
+              h('span', { style: { minWidth: 0, flex: '1 1 auto' } }, errorText)) : null)))
     }
 
     function TeamNoticeOverlay({ t, notifications, openSettings, noticeScope }) {
@@ -3014,128 +3360,244 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null,
         h('span', { role: 'status', style: { position: 'absolute', inlineSize: 1, blockSize: 1, overflow: 'hidden', clipPath: 'inset(50%)' } },
           nativeAnnouncement ? '' : message),
-        notice ? h(TeamNotice, { key: notice.sessionId, t, notice, close: notifications.dismiss, openSettings, noticeScope }) : null)
+        notice ? h(TeamNotice, { key: (notice.preview ? 'preview:' : 'live:') + notice.sessionId, t, notice, close: notifications.dismiss, openSettings, noticeScope }) : null)
     }
 
-    function ConversationModels({ sessionId, useProjection, useSession, notifications, noticeScope }) {
+    function ConversationModels({ ctx, sessionId, useProjection, useSession, notifications, noticeScope }) {
       if (useSession(state => state.subagent !== null)) return null
-      return h(ObserveTeam, { sessionId, useProjection, notifications, noticeScope })
+      return h(ObserveTeam, { ctx, sessionId, useProjection, notifications, noticeScope })
     }
 
-    function AutoReviewSection({ scope, snap, nativeSnap, t, catalog, blocked, missing, setBusy }) {
-      const editor = useEditor(scope, snap, autoReviewValue, setBusy, t)
+    function AuxiliaryModelSection({ scope, snap, t, catalog, blocked, missing, setBusy }) {
+      const editor = useEditor(scope, snap, nativeAuxiliaryValue, setBusy, t)
       const value = editor.value
-      const saved = autoReviewValue(snap.value || {})
-      const nativeDef = defaultValue(nativeSnap?.value || {})
+      const saved = nativeAuxiliaryValue(snap.value || {})
       const titleId = useId()
       const modelRef = useRef(null)
       const modelHelpId = useId()
-      const activeBase = saved.autoReviewMode === 'session'
-        ? t('autoReviewModeSession')
-        : saved.autoReviewMode === 'subagent'
-          ? (nativeDef.routingEnabled
-            ? t('autoReviewModeSubagent') + ' · ' + nativeDef.defaultProvider + '/' + nativeDef.defaultModel
-            : t('autoReviewSubagentFallback'))
-          : (saved.autoReviewProvider && saved.autoReviewModel
-            ? saved.autoReviewProvider + '/' + saved.autoReviewModel
-            : t('autoReviewCustomFallback'))
-      const activeParts = [activeBase]
-      if (saved.autoReviewReasoningEffort) activeParts.push(t('reasoningEffortActive').replace('{effort}', saved.autoReviewReasoningEffort))
-      if (!saved.autoReviewFallback) activeParts.push(t('autoReviewFallbackOffTag'))
-      const activeText = activeParts.join(' · ')
-      const targetRoute = value.autoReviewMode === 'custom' && value.autoReviewProvider && value.autoReviewModel
-        ? { provider: value.autoReviewProvider, model: value.autoReviewModel }
-        : value.autoReviewMode === 'subagent' && nativeDef.routingEnabled
-          ? { provider: nativeDef.defaultProvider, model: nativeDef.defaultModel }
-          : null
-      const submit = () => {
+      const autoRoute = catalog?.auxiliaryAutomatic && typeof catalog.auxiliaryAutomatic === 'object'
+        ? catalog.auxiliaryAutomatic
+        : null
+      const autoPreviewLabel = autoRoute
+        ? t('auxiliaryModeAutomatic') + ' · ' + autoRoute.provider + '/' + autoRoute.model
+        : catalog?.auxiliaryAutomatic === 'primary'
+          ? t('auxiliaryModeAutomatic') + ' · ' + t('auxiliaryAutoPrimary')
+          : t('auxiliaryModeAutomatic')
+      const autoOptionLabel = autoRoute
+        ? t('auxiliaryModeAutomatic') + ' (' + shortModelName(autoRoute) + ')'
+        : catalog?.auxiliaryAutomatic === 'primary'
+          ? t('auxiliaryModeAutomatic') + ' (' + t('auxiliaryAutoPrimary') + ')'
+          : t('auxiliaryModeAutomatic')
+      const activeBase = saved.mode === 'custom'
+        ? (saved.provider && saved.model ? saved.provider + '/' + saved.model : t('auxiliaryCustomFallback'))
+        : autoPreviewLabel
+      const activeText = saved.reasoningEffort
+        ? activeBase + ' · ' + t('reasoningEffortActive').replace('{effort}', saved.reasoningEffort)
+        : activeBase
+      const targetRoute = value.mode === 'custom'
+        ? (value.provider && value.model ? { provider: value.provider, model: value.model } : null)
+        : autoRoute
+      const submit = async () => {
         if (blocked) return
-        if (value.autoReviewMode === 'custom'
-          && !containsRoute(catalog, { provider: value.autoReviewProvider, model: value.autoReviewModel })) {
+        if (editor.dirty && value.mode === 'custom'
+          && !containsRoute(catalog, { provider: value.provider, model: value.model })) {
           editor.setInvalid(true)
           if (modelRef.current && typeof modelRef.current.focus === 'function') modelRef.current.focus()
           return
         }
         if (editor.dirty) {
-          const ops = autoReviewOps(editor.baseline, value)
-          if (ops.length) void editor.save(ops)
+          const ops = nativeAuxiliaryOps(editor.baseline, value)
+          if (ops.length) await editor.save(ops)
         }
       }
       const changeMode = mode => {
-        const nextRoute = mode === 'custom' && value.autoReviewProvider && value.autoReviewModel
-          ? { provider: value.autoReviewProvider, model: value.autoReviewModel }
-          : mode === 'subagent' && nativeDef.routingEnabled
-            ? { provider: nativeDef.defaultProvider, model: nativeDef.defaultModel }
-            : null
-        const nextEffort = compatibleEffort(catalog, nextRoute, value.autoReviewReasoningEffort)
-        editor.change({ ...value, autoReviewMode: mode, autoReviewReasoningEffort: nextEffort })
+        const nextRoute = mode === 'custom'
+          ? (value.provider && value.model ? { provider: value.provider, model: value.model } : null)
+          : autoRoute
+        const nextEffort = compatibleEffort(catalog, nextRoute, value.reasoningEffort)
+        editor.change({ ...value, mode, reasoningEffort: nextEffort })
       }
       const changeRoute = route => {
-        const nextEffort = compatibleEffort(catalog, route, value.autoReviewReasoningEffort)
-        editor.change({ ...value, autoReviewProvider: route.provider, autoReviewModel: route.model, autoReviewReasoningEffort: nextEffort })
+        const nextEffort = compatibleEffort(catalog, route, value.reasoningEffort)
+        editor.change({ ...value, provider: route.provider, model: route.model, reasoningEffort: nextEffort })
       }
-      return h(Card, { title: t('autoReviewCardTitle'), titleId, hint: t('autoReviewCardHint'), icon: 'shieldCheck', accent: C.warn, headingLevel: 'h3' },
-        missing ? h(Note, { icon: 'info' }, t('unavailable')) : null,
+      return h(Card, { title: t('auxiliaryCardTitle'), titleId, hint: t('auxiliaryCardHint'), icon: 'wand', accent: C.violet, headingLevel: 'h3' },
+        missing ? h(Note, { icon: 'info' }, t('auxiliaryUnavailable')) : null,
         !missing && snap.status === 'ready'
           ? h('p', { style: S.effective }, t('effective'), h('strong', { className: 'cms-saved' }, activeText))
           : null,
-        h('form', { className: 'cms-stack', 'aria-labelledby': titleId, onSubmit: e => { e.preventDefault(); submit() }, noValidate: true },
-          h(Select, { label: t('autoReviewModeLabel'), value: value.autoReviewMode, disabled: blocked, onChange: changeMode },
-            h(Option, { value: 'session' }, t('autoReviewModeSession')),
-            h(Option, { value: 'subagent' }, t('autoReviewModeSubagent')),
-            h(Option, { value: 'custom' }, t('autoReviewModeCustom'))),
-          value.autoReviewMode === 'custom'
-            ? h(ModelPicker, { t, catalog, label: t('autoReviewCustomModel'),
-              value: { provider: value.autoReviewProvider, model: value.autoReviewModel },
+        h('form', { className: 'cms-stack', 'aria-labelledby': titleId, onSubmit: e => { e.preventDefault(); void submit() }, noValidate: true },
+          h(Select, { label: t('auxiliaryModeLabel'), value: value.mode, disabled: blocked, onChange: changeMode },
+            h(Option, { value: 'automatic' }, autoOptionLabel),
+            h(Option, { value: 'custom' }, t('auxiliaryModeCustom'))),
+          value.mode === 'custom'
+            ? h(ModelPicker, { t, catalog, label: t('auxiliaryCustomModel'),
+              value: { provider: value.provider, model: value.model },
               disabled: blocked, onChange: changeRoute, invalid: editor.invalid, describedBy: modelHelpId, selectRef: modelRef })
             : null,
           h(ReasoningSelect, {
-            t, catalog, route: targetRoute, value: value.autoReviewReasoningEffort, disabled: blocked,
-            onChange: effort => { editor.change({ ...value, autoReviewReasoningEffort: effort }) },
-            label: t('autoReviewReasoningLabel'),
-            hint: t('autoReviewReasoningHint'),
+            t, catalog, route: targetRoute, value: value.reasoningEffort, disabled: blocked,
+            onChange: effort => { editor.change({ ...value, reasoningEffort: effort }) },
+            label: t('auxiliaryReasoningLabel'),
+            hint: t('auxiliaryReasoningHint'),
           }),
-          h(Toggle, {
-            label: t('autoReviewFallbackLabel'),
-            hint: t('autoReviewFallbackHint'),
-            checked: value.autoReviewFallback,
-            disabled: blocked,
-            onChange: enabled => { editor.change({ ...value, autoReviewFallback: enabled }) },
-          }),
+          h(Note, { icon: 'info' }, t('auxiliaryUsageNote')),
           h('span', { id: modelHelpId, role: 'status', className: 'cms-field-error', hidden: !editor.invalid }, editor.invalid ? t('needModel') : ''),
           h(EditorFooter, { editor, t, disabled: blocked }),
         ),
       )
     }
 
-    function ForceSection({ scope, snap, t, blocked, setBusy }) {
+    function AutoReviewSection({ scope, snap, auxSnap, pluginScope, pluginSnap, t, catalog, blocked, pluginBlocked, missing, pluginMissing, setBusy }) {
+      const editor = useEditor(scope, snap, nativeAutoReviewValue, setBusy, t)
+      const fallbackEditor = useEditor(pluginScope, pluginSnap, autoReviewFallbackValue, setBusy, t)
+      const value = editor.value
+      const saved = nativeAutoReviewValue(snap.value || {})
+      const sharedAux = sharedAuxiliaryValue(auxSnap?.value || {})
+      const savedFallback = autoReviewFallbackValue(pluginSnap?.value || {})
       const titleId = useId()
-      const editor = useEditor(scope, snap, value => value.forceAgentTeams === true, setBusy, t)
+      const modelRef = useRef(null)
+      const modelHelpId = useId()
+      const savedAuxPreview = resolveAuxiliaryPreviewRoute({ mode: 'auxiliary' }, sharedAux, catalog, null)
+      const savedAuxAutoPrimary = sharedAux.mode === 'automatic' && catalog?.auxiliaryAutomatic === 'primary'
+      const activeBase = saved.mode === 'primary'
+        ? t('autoReviewModePrimary')
+        : saved.mode === 'auxiliary'
+          ? (savedAuxPreview
+            ? t('autoReviewModeAuxiliary') + ' · ' + savedAuxPreview.provider + '/' + savedAuxPreview.model
+            : savedAuxAutoPrimary
+              ? t('autoReviewModeAuxiliary') + ' · ' + t('auxiliaryAutoPrimary')
+              : t('autoReviewModeAuxiliary'))
+          : (saved.provider && saved.model
+            ? saved.provider + '/' + saved.model
+            : t('autoReviewCustomFallback'))
+      const activeParts = [activeBase]
+      if (saved.reasoningEffort) activeParts.push(t('reasoningEffortActive').replace('{effort}', saved.reasoningEffort))
+      if (!savedFallback) activeParts.push(t('autoReviewFallbackOffTag'))
+      const activeText = activeParts.join(' · ')
+      const targetRoute = resolveAuxiliaryPreviewRoute(value, sharedAux, catalog, null)
+      const effortInfo = reasoningChoicesFor(catalog, targetRoute)
+      const inheritedAuxEffort = value.mode === 'auxiliary' && sharedAux.reasoningEffort
+        ? (effortInfo.efforts.find(e => e.id === sharedAux.reasoningEffort)?.name || sharedAux.reasoningEffort)
+        : ''
+      const combinedDirty = editor.dirty || fallbackEditor.dirty
+      const combinedSaving = editor.saving || fallbackEditor.saving
+      const combinedConflict = editor.conflict || fallbackEditor.conflict
+      const submit = async () => {
+        if (blocked && pluginBlocked) return
+        if (editor.dirty && value.mode === 'custom'
+          && !containsRoute(catalog, { provider: value.provider, model: value.model })) {
+          editor.setInvalid(true)
+          if (modelRef.current && typeof modelRef.current.focus === 'function') modelRef.current.focus()
+          return
+        }
+        if (editor.dirty && !blocked) {
+          const ops = nativeAutoReviewOps(editor.baseline, value)
+          if (ops.length) await editor.save(ops)
+        }
+        if (fallbackEditor.dirty && !pluginBlocked) {
+          await fallbackEditor.save([{ op: 'set', path: ['autoReviewFallback'], value: fallbackEditor.value }])
+        }
+      }
+      const changeMode = mode => {
+        const draft = { ...value, mode }
+        const nextRoute = resolveAuxiliaryPreviewRoute(draft, sharedAux, catalog, null)
+        const nextEffort = compatibleEffort(catalog, nextRoute, value.reasoningEffort)
+        editor.change({ ...draft, reasoningEffort: nextEffort })
+      }
+      const changeRoute = route => {
+        const nextEffort = compatibleEffort(catalog, route, value.reasoningEffort)
+        editor.change({ ...value, provider: route.provider, model: route.model, reasoningEffort: nextEffort })
+      }
+      const combinedEditor = {
+        dirty: combinedDirty,
+        saving: combinedSaving,
+        conflict: combinedConflict,
+        overlap: editor.overlap || fallbackEditor.overlap,
+        error: editor.error || fallbackEditor.error,
+        message: editor.message || fallbackEditor.message,
+        warning: editor.warning || fallbackEditor.warning,
+        discard: () => { editor.discard(); fallbackEditor.discard() },
+        rebase: () => { if (editor.conflict) editor.rebase(); if (fallbackEditor.conflict) fallbackEditor.rebase() },
+      }
+      return h(Card, { title: t('autoReviewCardTitle'), titleId, hint: t('autoReviewCardHint'), icon: 'shieldCheck', accent: C.warn, headingLevel: 'h3' },
+        missing ? h(Note, { icon: 'info' }, t('autoReviewUnavailable')) : null,
+        !missing && snap.status === 'ready'
+          ? h('p', { style: S.effective }, t('effective'), h('strong', { className: 'cms-saved' }, activeText))
+          : null,
+        h('form', { className: 'cms-stack', 'aria-labelledby': titleId, onSubmit: e => { e.preventDefault(); void submit() }, noValidate: true },
+          h(Select, { label: t('autoReviewModeLabel'), value: value.mode, disabled: blocked, onChange: changeMode },
+            h(Option, { value: 'primary' }, t('autoReviewModePrimary')),
+            h(Option, { value: 'auxiliary' }, savedAuxPreview
+              ? t('autoReviewModeAuxiliary') + ' (' + shortModelName(savedAuxPreview) + ')'
+              : savedAuxAutoPrimary
+                ? t('autoReviewModeAuxiliary') + ' (' + t('auxiliaryAutoPrimary') + ')'
+                : t('autoReviewModeAuxiliary')),
+            h(Option, { value: 'custom' }, t('autoReviewModeCustom'))),
+          value.mode === 'custom'
+            ? h(ModelPicker, { t, catalog, label: t('autoReviewCustomModel'),
+              value: { provider: value.provider, model: value.model },
+              disabled: blocked, onChange: changeRoute, invalid: editor.invalid, describedBy: modelHelpId, selectRef: modelRef })
+            : null,
+          h(ReasoningSelect, {
+            t, catalog, route: targetRoute, value: value.reasoningEffort, disabled: blocked,
+            onChange: effort => { editor.change({ ...value, reasoningEffort: effort }) },
+            label: t('autoReviewReasoningLabel'),
+            defaultLabel: inheritedAuxEffort
+              ? t('autoReviewEffortInheritAuxiliary').replace('{effort}', inheritedAuxEffort)
+              : undefined,
+            hint: t('autoReviewReasoningHint'),
+          }),
+          !pluginMissing ? h(Toggle, {
+            label: t('autoReviewFallbackLabel'),
+            hint: t('autoReviewFallbackHint'),
+            checked: fallbackEditor.value,
+            disabled: pluginBlocked,
+            onChange: fallbackEditor.change,
+          }) : null,
+          h('span', { id: modelHelpId, role: 'status', className: 'cms-field-error', hidden: !editor.invalid }, editor.invalid ? t('needModel') : ''),
+          h(EditorFooter, { editor: combinedEditor, t, disabled: blocked && pluginBlocked }),
+        ),
+      )
+    }
+
+    function ForceSection({ scope, snap, t, blocked, missing, setBusy }) {
+      const titleId = useId()
+      const editor = useEditor(scope, snap, agentTeamDefaultValue, setBusy, t)
       return h(Card, { title: t('forceTitle'), titleId, hint: t('forceHint'), icon: 'sparkles', accent: C.ok, headingLevel: 'h3' },
-        h('form', { className: 'cms-stack', 'aria-labelledby': titleId, onSubmit: e => { e.preventDefault(); if (blocked) return; void editor.save([{ op: 'set', path: ['forceAgentTeams'], value: editor.value }]) } },
+        missing ? h(Note, { icon: 'info' }, t('teamDefaultUnavailable')) : null,
+        h('form', { className: 'cms-stack', 'aria-labelledby': titleId, onSubmit: e => { e.preventDefault(); if (blocked) return; void editor.save([{ op: 'set', path: ['defaultEnabled'], value: editor.value }]) } },
           h(Toggle, { label: t('forceLabel'), checked: editor.value, disabled: blocked, onChange: editor.change }),
           h(EditorFooter, { editor, t, disabled: blocked }),
         ),
       )
     }
-    function Panel({ ctx, t, useSessions, navigation, noticeScope, onBack }) {
+    function Panel({ ctx, t, useSessions, navigation, noticeScope, notifications, onBack }) {
       const nativeScope = useMemo(() => ctx.configForms.get(NATIVE_MODEL_CONFIG), [ctx])
       const limitsScope = useMemo(() => ctx.configForms.get(NATIVE_SUBAGENT_CONFIG), [ctx])
+      const reviewScope = useMemo(() => ctx.configForms.get(NATIVE_AUTO_REVIEW_CONFIG), [ctx])
+      const auxScope = useMemo(() => ctx.configForms.get(NATIVE_AUXILIARY_CONFIG), [ctx])
+      const teamScope = useMemo(() => ctx.configForms.get(NATIVE_AGENT_TEAM_CONFIG), [ctx])
       const pluginScope = useMemo(() => ctx.configForms.get(CONFIG), [ctx])
       const mirror = useMemo(() => ctx.configForms.describe(), [ctx])
       const nativeSnap = useSource(nativeScope)
       const limitsSnap = useSource(limitsScope)
+      const reviewSnap = useSource(reviewScope)
+      const auxSnap = useSource(auxScope)
+      const teamSnap = useSource(teamScope)
       const pluginSnap = useSource(pluginScope)
       const mirrorSnap = useSource(mirror)
       const sessions = useSessions(state => state)
       const hookRows = sessionRows(sessions)
       const [freshIds, setFreshIds] = useState(null)
-      const [catalog, setCatalog] = useState({ groups: [], loading: true, loaded: false })
+      const [catalog, setCatalog] = useState({ groups: [], default: null, auxiliaryAutomatic: null, loading: true, loaded: false })
       const [refreshing, setRefreshing] = useState(false)
       const [refreshKey, setRefreshKey] = useState(0)
       const [refreshMessage, setRefreshMessage] = useState('')
       const [refreshError, setRefreshError] = useState('')
-      const [availability, setAvailability] = useState({ nativePresent: null, limitsPresent: null, pluginPresent: null, writable: null, mirrorView: null })
+      const [availability, setAvailability] = useState({
+        nativePresent: null, limitsPresent: null, auxPresent: null, reviewPresent: null, teamPresent: null, pluginPresent: null, writable: null, mirrorView: null,
+      })
       const [busyCount, setBusyCount] = useState(0)
       const busy = useCallback(active => setBusyCount(n => Math.max(0, n + (active ? 1 : -1))), [])
       const refreshLock = useRef(false)
@@ -3165,7 +3627,13 @@ window.__ModuleLoader__.load({
         if (results[0].status === 'rejected') errors.push(t('sessions') + ': ' + String(results[0].reason))
         const models = response(1, t('models'))
         if (models) {
-          setCatalog({ groups: models.groups || [], loading: false, loaded: true })
+          setCatalog({
+            groups: models.groups || [],
+            default: models.default || null,
+            auxiliaryAutomatic: models.auxiliaryAutomatic ?? null,
+            loading: false,
+            loaded: true,
+          })
           if ((models.failures || []).length) errors.push(t('partial') + models.failures.map(f => f.name + ': ' + f.message).join('; '))
         } else setCatalog(previous => Object.assign({}, previous, { loading: false }))
         const config = response(2, t('config'))
@@ -3173,6 +3641,9 @@ window.__ModuleLoader__.load({
           const namespaces = config.namespaces || []
           const nativeView = namespaces.find(view => view.ns === NATIVE_MODEL_CONFIG)
           const limitsView = namespaces.find(view => view.ns === NATIVE_SUBAGENT_CONFIG)
+          const reviewView = namespaces.find(view => view.ns === NATIVE_AUTO_REVIEW_CONFIG)
+          const auxView = namespaces.find(view => view.ns === NATIVE_AUXILIARY_CONFIG)
+          const teamView = namespaces.find(view => view.ns === NATIVE_AGENT_TEAM_CONFIG)
           const pluginView = namespaces.find(view => view.ns === CONFIG)
           const accept = (view, scope) => {
             if (!view) return
@@ -3181,6 +3652,9 @@ window.__ModuleLoader__.load({
           }
           accept(nativeView, nativeScope)
           accept(limitsView, limitsScope)
+          accept(reviewView, reviewScope)
+          accept(auxView, auxScope)
+          accept(teamView, teamScope)
           accept(pluginView, pluginScope)
           if (!nativeView) errors.push(t('nativeUnavailable'))
           if (!limitsView) errors.push(t('limitsUnavailable'))
@@ -3190,6 +3664,9 @@ window.__ModuleLoader__.load({
           setAvailability({
             nativePresent: !!nativeView && !!heldMirror.view,
             limitsPresent: !!limitsView && !!heldMirror.view,
+            auxPresent: !!auxView && !!heldMirror.view,
+            reviewPresent: !!reviewView && !!heldMirror.view,
+            teamPresent: !!teamView && !!heldMirror.view,
             pluginPresent: !!pluginView && !!heldMirror.view,
             writable: config.writable === true,
             mirrorView: heldMirror.view,
@@ -3204,7 +3681,7 @@ window.__ModuleLoader__.load({
           refreshTimer.current = setTimeout(() => { if (alive.current) setRefreshMessage('') }, 3000)
         } else setRefreshMessage('')
         setRefreshKey(key => key + 1); setRefreshing(false); refreshLock.current = false
-      }, [ctx, mirror, nativeScope, limitsScope, pluginScope, t])
+      }, [ctx, mirror, nativeScope, limitsScope, reviewScope, auxScope, teamScope, pluginScope, t])
       useEffect(() => {
         alive.current = true
         void refresh(false)
@@ -3215,14 +3692,48 @@ window.__ModuleLoader__.load({
       const localFresh = mirrorSnap.view === availability.mirrorView
       const nativeMissing = (localFresh && availability.nativePresent === false) || nativeSnap.status === 'unavailable'
       const limitsMissing = (localFresh && availability.limitsPresent === false) || limitsSnap.status === 'unavailable'
+      const auxMissing = (localFresh && availability.auxPresent === false) || auxSnap.status === 'unavailable'
+      const reviewMissing = (localFresh && availability.reviewPresent === false) || reviewSnap.status === 'unavailable'
+      const teamMissing = (localFresh && availability.teamPresent === false) || teamSnap.status === 'unavailable'
       const pluginMissing = (localFresh && availability.pluginPresent === false) || pluginSnap.status === 'unavailable'
       const writable = localFresh && availability.writable !== null
         ? availability.writable
         : (nativeSnap.status === 'ready' ? nativeSnap.writable : limitsSnap.status === 'ready' ? limitsSnap.writable : pluginSnap.writable)
       const nativeBlocked = refreshing || busyCount > 0 || nativeSnap.status !== 'ready' || nativeMissing || !writable
       const limitsBlocked = refreshing || busyCount > 0 || limitsSnap.status !== 'ready' || limitsMissing || !writable
+      const auxBlocked = refreshing || busyCount > 0 || auxSnap.status !== 'ready' || auxMissing || !writable
+      const reviewBlocked = refreshing || busyCount > 0 || reviewSnap.status !== 'ready' || reviewMissing || !writable
+      const teamBlocked = refreshing || busyCount > 0 || teamSnap.status !== 'ready' || teamMissing || !writable
       const pluginBlocked = refreshing || busyCount > 0 || pluginSnap.status !== 'ready' || pluginMissing || !writable
-      const loadingAny = nativeSnap.status === 'loading' || limitsSnap.status === 'loading' || pluginSnap.status === 'loading'
+      const loadingAny = nativeSnap.status === 'loading' || limitsSnap.status === 'loading' || auxSnap.status === 'loading' || reviewSnap.status === 'loading' || teamSnap.status === 'loading' || pluginSnap.status === 'loading'
+      const openPreviewNotice = useCallback(() => {
+        if (!notifications) return
+        const currentRow = rows.find(row => row.current) || rows[0]
+        const proj = currentRow ? sessions?.projectionsBySession?.[currentRow.id]?.values : null
+        const liveMembers = Array.isArray(proj?.subagentCatalog) ? proj.subagentCatalog : []
+        if (currentRow && currentRow.current && proj?.agentTeam?.enabled === true && liveMembers.length > 0) {
+          notifications.open({
+            sessionId: currentRow.id,
+            members: liveMembers,
+            fallbackParent: routeLabel(proj?.modelSelection?.lastUsed || proj?.modelSelection?.pending || catalog.default),
+            manual: true,
+          })
+          return
+        }
+        const def = defaultValue(nativeSnap.value || {})
+        const mainRoute = proj?.modelSelection?.lastUsed || proj?.modelSelection?.pending || catalog.default
+        notifications.open({
+          sessionId: '__preview__',
+          preview: true,
+          fallbackParent: routeLabel(mainRoute) || t('parent'),
+          members: [{
+            id: '__preview_sub__',
+            name: t('teamNoticePreviewChild'),
+            previewText: def.routingEnabled ? (def.defaultProvider + ' / ' + def.defaultModel) : t('teamNoticePreviewNoSub'),
+            previewMuted: !def.routingEnabled,
+          }],
+        })
+      }, [notifications, rows, sessions, catalog.default, nativeSnap.value, t])
       return h('div', { id: ROOT, className: ROOT, style: S.wrap, 'aria-busy': refreshing },
         h('style', null, PANEL_CSS),
         h('div', { style: S.inner, className: 'cms-inner' },
@@ -3253,9 +3764,10 @@ window.__ModuleLoader__.load({
               h(GlobalSection, { scope: nativeScope, snap: nativeSnap, pluginScope, pluginSnap, t, catalog, blocked: nativeBlocked, pluginBlocked, missing: nativeMissing, pluginMissing, setBusy: busy }),
               h(AllowlistSection, { scope: nativeScope, snap: nativeSnap, t, catalog, blocked: nativeBlocked, missing: nativeMissing, setBusy: busy }))),
           h('section', null,
-            h('h2', { style: S.groupTitle }, t('autoReviewSectionTitle')),
+            h('h2', { style: S.groupTitle }, t('auxiliarySectionTitle')),
             h('div', { style: S.card },
-              h(AutoReviewSection, { scope: pluginScope, snap: pluginSnap, nativeSnap, t, catalog, blocked: pluginBlocked, missing: pluginMissing, setBusy: busy }))),
+              h(AuxiliaryModelSection, { scope: auxScope, snap: auxSnap, t, catalog, blocked: auxBlocked, missing: auxMissing, setBusy: busy }),
+              h(AutoReviewSection, { scope: reviewScope, snap: reviewSnap, auxSnap, pluginScope, pluginSnap, t, catalog, blocked: reviewBlocked, pluginBlocked, missing: reviewMissing, pluginMissing, setBusy: busy }))),
           h('section', { 'aria-labelledby': limitsTitleId },
             h('h2', { style: S.groupTitle, id: limitsTitleId }, t('limitsSectionTitle')),
             h('div', { style: S.card },
@@ -3263,10 +3775,9 @@ window.__ModuleLoader__.load({
           h('section', null,
             h('h2', { style: S.groupTitle }, t('teamsTitle')),
             h('div', { style: S.card },
-              pluginMissing ? h(Note, { icon: 'info' }, t('unavailable')) : null,
-              h(ForceSection, { scope: pluginScope, snap: pluginSnap, t, blocked: pluginBlocked, setBusy: busy }),
+              h(ForceSection, { scope: teamScope, snap: teamSnap, t, blocked: teamBlocked, missing: teamMissing, setBusy: busy }),
               h(SessionTeamSection, { ctx, t, rows, sessionsLoading: !sessions || sessions.phase === 'pending', refreshKey, navigation }),
-              h(TeamNoticePreference, { t, noticeScope }),
+              h(TeamNoticePreference, { t, noticeScope, onPreview: openPreviewNotice }),
               h(ShortcutPreference, { t, pluginScope }))),
           h('section', null,
             h('h2', { style: S.groupTitle }, t('usageSectionTitle')),
@@ -3310,7 +3821,7 @@ window.__ModuleLoader__.load({
         h('circle', { cx: 17.5, cy: 18, r: 2.5 }))
     }
     return {
-      inject: ['slots', 'layout', 'locale', 'configForms', 'sessions', 'remote', 'remote.models', 'remote.session', 'remote.settings'],
+      inject: ['slots', 'layout', 'locale', 'configForms', 'sessions', 'remote', 'remote:models', 'remote:session', 'remote:settings'],
       apply(ctx) {
         const ID = 'cross_model_subagent_settings'
         const t = ctx.locale.bind(NS)
@@ -3337,9 +3848,9 @@ window.__ModuleLoader__.load({
         function closeSettings() {
           try { layout.selectPanel(null) } catch {}
         }
-        function PanelBound(props) { return h(Panel, { ctx, t, useSessions: props.useSessions, navigation, noticeScope, onBack: layout ? closeSettings : null }) }
-        function ConversationModelsBound(props) { return h(ConversationModels, { sessionId: props.sessionId, useProjection: props.useProjection, useSession: props.useSession, notifications, noticeScope }) }
-        function ComposerQuickBound(props) { return h(ComposerQuickEntry, { ctx, t, sessionId: props.sessionId, useProjection: props.useProjection, useSession: props.useSession, openSettings: layout ? openSettings : null }) }
+        function PanelBound(props) { return h(Panel, { ctx, t, useSessions: props.useSessions, navigation, noticeScope, notifications, onBack: layout ? closeSettings : null }) }
+        function ConversationModelsBound(props) { return h(ConversationModels, { ctx, sessionId: props.sessionId, useProjection: props.useProjection, useSession: props.useSession, notifications, noticeScope }) }
+        function ComposerQuickBound(props) { return h(ComposerQuickEntry, { ctx, t, sessionId: props.sessionId, useProjection: props.useProjection, useSession: props.useSession, openSettings: layout ? openSettings : null, notifications }) }
         function TeamNoticeBound() { return h(TeamNoticeOverlay, { t, notifications, openSettings: layout ? openSettings : null, noticeScope }) }
         function PluginDetailActionBound(props) { return h(PluginDetailAction, { subject: props.subject, t, openSettings: layout ? openSettings : null }) }
         function PluginDetailSectionBound(props) { return h(PluginDetailSection, { subject: props.subject, t }) }

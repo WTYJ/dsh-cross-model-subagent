@@ -13,9 +13,12 @@ const { ToolsService } = await installed('@deepseek-ai/dsh-tools')
 const nativeRegistry = await installed('@deepseek-ai/dsh-tool-registry-native')
 const { createScope, bindScopeParent } = await installed('@deepseek-ai/dsh-scope')
 const nativeSubagent = await installed('@deepseek-ai/dsh-tool-subagent')
+const nativeLlm = await installed('@deepseek-ai/dsh-llm')
+const nativeAux = await installed('@deepseek-ai/dsh-auxiliary-model')
+const nativeAuxSlot = await installed('@deepseek-ai/dsh-auxiliary-model/slot')
 
 // Real Cordis, ToolsService, native tool registry, scope hierarchy, and official
-// DSH 0.3 `dsh-tool-subagent`. Verifies zero tool wrapping + native defaultModel.
+// DSH 0.4 `dsh-tool-subagent`, `dsh-auxiliary-model`, and `dsh-llm`.
 async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled = false, withWebServer = false } = {}) {
   const rootCtx = new Context()
   let ctx = rootCtx
@@ -40,6 +43,11 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
   const limitsState = {
     maxDepth: 2,
     maxActiveSubagents: 4,
+  }
+  const nativeAuxState = {}
+  const nativeReviewState = {}
+  const nativeTeamState = {
+    defaultEnabled: false,
   }
 
   ctx.provide('systemPrompt', {
@@ -118,6 +126,9 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
       return [
         { ns: host.NATIVE_MODEL_SETTINGS_NS, value: { ...nativeState, allowedModels: [...nativeState.allowedModels] } },
         { ns: host.NATIVE_SUBAGENT_NS, value: { ...limitsState } },
+        { ns: host.NATIVE_AUXILIARY_NS, value: { ...nativeAuxState } },
+        { ns: host.NATIVE_AUTO_REVIEW_NS, value: { ...nativeReviewState } },
+        { ns: host.NATIVE_AGENT_TEAM_NS, value: { ...nativeTeamState } },
       ]
     },
     async mutate(ns, ops) {
@@ -136,6 +147,36 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
           else if (op.op === 'unset' && op.path[0] === 'maxDepth') limitsState.maxDepth = 1
           else if (op.op === 'set' && op.path[0] === 'maxActiveSubagents') limitsState.maxActiveSubagents = op.value
           else if (op.op === 'unset' && op.path[0] === 'maxActiveSubagents') limitsState.maxActiveSubagents = 8
+        }
+        return
+      }
+      if (ns === host.NATIVE_AUXILIARY_NS) {
+        const draft = { ...nativeAuxState }
+        for (const op of ops) {
+          if (op.op === 'set') draft[op.path[0]] = op.value
+          else if (op.op === 'unset') delete draft[op.path[0]]
+        }
+        // Validate against DSH 0.4's REAL `@deepseek-ai/dsh-auxiliary-model` Config!
+        nativeAux.AuxiliaryModel.Config(draft)
+        for (const k of Object.keys(nativeAuxState)) delete nativeAuxState[k]
+        Object.assign(nativeAuxState, draft)
+        return
+      }
+      if (ns === host.NATIVE_AUTO_REVIEW_NS) {
+        const draft = { ...nativeReviewState }
+        for (const op of ops) {
+          if (op.op === 'set') draft[op.path[0]] = op.value
+          else if (op.op === 'unset') delete draft[op.path[0]]
+        }
+        // Validate against DSH 0.4's REAL `@deepseek-ai/dsh-auxiliary-model/slot` Schemastery Config!
+        nativeAuxSlot.Config(draft)
+        for (const k of Object.keys(nativeReviewState)) delete nativeReviewState[k]
+        Object.assign(nativeReviewState, draft)
+        return
+      }
+      if (ns === host.NATIVE_AGENT_TEAM_NS) {
+        for (const op of ops) {
+          if (op.op === 'set' && op.path[0] === 'defaultEnabled') nativeTeamState.defaultEnabled = op.value
         }
         return
       }
@@ -191,7 +232,7 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
     return value
   }
 
-  const config = { forceAgentTeams: true, muteTeamNotice: false }
+  const config = { muteTeamNotice: false, autoReviewFallback: true }
   const existing = agent('existing')
   const original = ctx.tools.get('subagent', existing)
   const owner = ctx.plugin({ inject: host.inject, apply: inner => host.apply(inner, config) })
@@ -201,7 +242,7 @@ async function fixture({ teamsAvailable = true, teamFailure, teamAlreadyEnabled 
     return definition.execute({ description: 'test worker', prompt: 'work', ...args }, { agent: target, signal: new AbortController().signal })
   }
 
-  return { rootCtx, ctx, config, nativeState, limitsState, existing, original, owner, fork, agent, roots, activations, preflights, teamChanges, promptContexts, llmStreams, routes, setStreamFactory: fn => { nextStreamFactory = fn }, run }
+  return { rootCtx, ctx, config, nativeState, limitsState, nativeAuxState, nativeReviewState, nativeTeamState, existing, original, owner, fork, agent, roots, activations, preflights, teamChanges, promptContexts, llmStreams, routes, setStreamFactory: fn => { nextStreamFactory = fn }, run }
 }
 
 test('companion never wraps native subagent and delegates defaultModel directly to DSH native settings', async t => {
@@ -300,39 +341,28 @@ test('system prompt guidance supports standard, cordis, and ptc roots and skips 
   assert.equal(prompt.text({ agent: f.existing }), '', 'clearing native defaultModel clears delegation guidance immediately')
 })
 
-test('forceAgentTeams enables only new startup root sessions and stays idempotent', async t => {
+test('agent/created delegates new-session Agent Teams default to DSH 0.4 native agent-team without duplicate hooks', async t => {
   const f = await fixture()
   t.after(() => f.rootCtx.fiber.dispose())
 
+  // Host no longer duplicates TeamService's startup hook; native `agent-team.defaultEnabled` owns it.
   const fresh = f.agent('fresh')
   await f.ctx.serial('agent/created', { agent: fresh, source: 'startup' })
-  assert.equal(f.teamChanges.length, 1)
+  assert.equal(f.teamChanges.length, 0)
 
-  const resumed = f.agent('resumed')
-  await f.ctx.serial('agent/created', { agent: resumed, source: 'resume' })
-  assert.equal(f.teamChanges.length, 1, 'resume never forces teams')
+  // Plugin configure tool edits native `agent-team.defaultEnabled` directly.
+  const configure = f.ctx.tools.get('cross_model_subagent_configure', f.existing)
+  const exec = { agent: f.existing, signal: new AbortController().signal }
+  const enabledRes = await configure.execute({ agentTeamsDefault: true }, exec)
+  assert.equal(enabledRes.ok, true)
+  assert.equal(f.nativeTeamState.defaultEnabled, true)
+  assert.equal(enabledRes.agentTeamsDefault, true)
 
-  const child = f.agent('child', { origin: 'subagent' })
-  await f.ctx.serial('agent/created', { agent: child, source: 'startup' })
-  assert.equal(f.teamChanges.length, 1, 'subagent children never force teams')
-
-  const fAlready = await fixture({ teamAlreadyEnabled: true })
-  t.after(() => fAlready.rootCtx.fiber.dispose())
-  const fresh2 = fAlready.agent('fresh2')
-  await fAlready.ctx.serial('agent/created', { agent: fresh2, source: 'startup' })
-  assert.equal(fAlready.teamChanges.length, 0, 'already-enabled teams (e.g. native defaultEnabled) are not toggled twice')
+  const disabledRes = await configure.execute({ agentTeamsDefault: false }, exec)
+  assert.equal(disabledRes.ok, true)
+  assert.equal(f.nativeTeamState.defaultEnabled, false)
+  assert.equal(disabledRes.agentTeamsDefault, false)
 })
-
-for (const options of [{ teamsAvailable: false }, { teamFailure: new Error('team service offline') }]) {
-  test(`team startup failure leaves the root session usable (${options.teamFailure ? 'rejected' : 'missing'})`, async t => {
-    const f = await fixture(options)
-    t.after(() => f.rootCtx.fiber.dispose())
-    const fresh = f.agent('fresh')
-    await f.ctx.serial('agent/created', { agent: fresh, source: 'startup' })
-    await f.run(fresh)
-    assert.deepEqual(f.activations.at(-1).agentOptions, { provider: 'ds', model: 'A', reasoningEffort: undefined })
-  })
-}
 
 test('model summary routes follow the Web service lifecycle after host startup', async t => {
   const f = await fixture()
@@ -524,60 +554,107 @@ test('apply trusts DSH 0.3 WebServer-resolved owner peer without re-calling conn
   assert.equal(u.installs[0].options.spec, PINNED)
 })
 
-test('llm/stream routes purpose=auto-review according to autoReviewMode without affecting normal turns', async t => {
+test('configure mutates DSH 0.4 native auxiliary-model-auto-review and llm/stream preserves native routing', async t => {
   const f = await fixture()
   t.after(() => f.rootCtx.fiber.dispose())
   const drain = async iter => { for await (const _ of iter) {} }
 
-  // 1. Default session mode leaves auto-review on the session model.
-  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
-  assert.equal(f.llmStreams.at(-1).provider, 'gpt')
-  assert.equal(f.llmStreams.at(-1).model, 'parent')
-
-  // 2. Follow default Subagent model (`ds/A`).
   const configure = f.ctx.tools.get('cross_model_subagent_configure', f.existing)
   const exec = { agent: f.existing, signal: new AbortController().signal }
-  const subRes = await configure.execute({ autoReviewMode: 'subagent' }, exec)
-  assert.equal(subRes.ok, true)
-  assert.deepEqual(subRes.autoReview, {
-    mode: 'subagent', route: { provider: 'ds', model: 'A' }, fallback: false, reasoningEffort: null, fallbackToSession: true,
+
+  // 1. Switch native auxiliary-model-auto-review to shared auxiliary model.
+  const auxRes = await configure.execute({ autoReviewMode: 'auxiliary' }, exec)
+  assert.equal(auxRes.ok, true)
+  assert.equal(f.nativeReviewState.model, 'auxiliary')
+  assert.deepEqual(auxRes.autoReview, {
+    mode: 'auxiliary', route: null, reasoningEffort: null, nativeAvailable: true, fallbackToSession: true,
   })
-  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
-  assert.equal(f.llmStreams.at(-1).provider, 'ds')
-  assert.equal(f.llmStreams.at(-1).model, 'A')
 
-  // 3. Ordinary main turns (no purpose) are never rewritten.
-  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', messages: [] })))
-  assert.equal(f.llmStreams.at(-1).provider, 'gpt')
-  assert.equal(f.llmStreams.at(-1).model, 'parent')
-
-  // 4. Custom dedicated review model (`ds/B`) + reasoningEffort (`low`).
+  // 2. Switch to custom model (`ds/B`) + effort (`low`), validated against REAL `dsh-auxiliary-model/slot` Config.
   const customRes = await configure.execute({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'B', autoReviewReasoningEffort: 'low' }, exec)
   assert.equal(customRes.ok, true)
+  assert.deepEqual(f.nativeReviewState, { model: { provider: 'ds', model: 'B' }, reasoningEffort: 'low' })
   assert.deepEqual(customRes.autoReview, {
-    mode: 'custom', route: { provider: 'ds', model: 'B' }, fallback: false, reasoningEffort: 'low', fallbackToSession: true,
+    mode: 'custom', route: { provider: 'ds', model: 'B' }, reasoningEffort: 'low', nativeAvailable: true, fallbackToSession: true,
   })
-  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
+
+  // 3. Clearing effort MUST unset `reasoningEffort` (DSH 0.4 schema requires min length 1).
+  const clearEffortRes = await configure.execute({ autoReviewReasoningEffort: '' }, exec)
+  assert.equal(clearEffortRes.ok, true)
+  assert.equal('reasoningEffort' in f.nativeReviewState, false)
+  assert.equal(clearEffortRes.autoReview.reasoningEffort, null)
+
+  // 4. Unsupported effort on the selected review model is rejected before writing.
+  const badEffortRes = await configure.execute({ autoReviewReasoningEffort: 'off' }, exec)
+  assert.equal(badEffortRes.ok, false)
+  assert.match(badEffortRes.error, /not supported/)
+
+  // 5. Switch back to primary.
+  const primaryRes = await configure.execute({ autoReviewMode: 'primary' }, exec)
+  assert.equal(primaryRes.ok, true)
+  assert.equal(f.nativeReviewState.model, 'primary')
+
+  // 5b. Configure DSH 0.4 native shared `auxiliary-model` directly (validated against real AuxiliaryModel.Config).
+  const setAuxRes = await configure.execute({ auxiliaryMode: 'custom', auxiliaryProvider: 'ds', auxiliaryModel: 'A', auxiliaryReasoningEffort: 'off' }, exec)
+  assert.equal(setAuxRes.ok, true)
+  assert.deepEqual(f.nativeAuxState, { model: { provider: 'ds', model: 'A' }, reasoningEffort: 'off' })
+  assert.deepEqual(setAuxRes.auxiliaryModel, {
+    mode: 'custom', route: { provider: 'ds', model: 'A' }, reasoningEffort: 'off', nativeAvailable: true,
+  })
+  // Switching auxiliary model to `ds/B` (which does NOT support `off`) without passing effort
+  // automatically unsets the stale incompatible `reasoningEffort`.
+  const switchAuxRes = await configure.execute({ auxiliaryMode: 'custom', auxiliaryProvider: 'ds', auxiliaryModel: 'B' }, exec)
+  assert.equal(switchAuxRes.ok, true)
+  assert.deepEqual(f.nativeAuxState, { model: { provider: 'ds', model: 'B' } })
+  assert.equal('reasoningEffort' in f.nativeAuxState, false)
+
+  // Same automatic stale-effort cleanup when switching autoReviewModel from `ds/A` (`off`) -> `ds/B` (`low`/`medium` only).
+  await configure.execute({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'A', autoReviewReasoningEffort: 'off' }, exec)
+  assert.deepEqual(f.nativeReviewState, { model: { provider: 'ds', model: 'A' }, reasoningEffort: 'off' })
+  const switchReviewRes = await configure.execute({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'B' }, exec)
+  assert.equal(switchReviewRes.ok, true)
+  assert.deepEqual(f.nativeReviewState, { model: { provider: 'ds', model: 'B' } })
+  assert.equal('reasoningEffort' in f.nativeReviewState, false)
+
+  // Setting autoReviewMode to `auxiliary` also unsets stale effort incompatible with the fixed shared auxiliary model (`ds/B`).
+  await configure.execute({ autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'A', autoReviewReasoningEffort: 'off' }, exec)
+  const switchToAuxReview = await configure.execute({ autoReviewMode: 'auxiliary' }, exec)
+  assert.equal(switchToAuxReview.ok, true)
+  assert.deepEqual(f.nativeReviewState, { model: 'auxiliary' })
+  assert.equal('reasoningEffort' in f.nativeReviewState, false)
+
+  const clearAuxEffortRes = await configure.execute({ auxiliaryReasoningEffort: '' }, exec)
+  assert.equal(clearAuxEffortRes.ok, true)
+  assert.equal('reasoningEffort' in f.nativeAuxState, false)
+  const resetAuxRes = await configure.execute({ auxiliaryMode: 'automatic' }, exec)
+  assert.equal(resetAuxRes.ok, true)
+  assert.equal(f.nativeAuxState.model, 'automatic')
+
+  // 5c. Unavailable native namespace fails atomically before mutating any other namespace.
+  const origDescribe = f.ctx.settings.describe
+  f.ctx.settings.describe = () => origDescribe().filter(entry => entry.ns !== host.NATIVE_AUXILIARY_NS)
+  const prevDefault = { ...f.nativeState.defaultModel }
+  const missingNsRes = await configure.execute({
+    mode: 'route', provider: 'ds', model: 'B',
+    auxiliaryMode: 'automatic',
+  }, exec)
+  f.ctx.settings.describe = origDescribe
+  assert.equal(missingNsRes.ok, false)
+  assert.match(missingNsRes.error, /auxiliary-model.*unavailable/)
+  assert.deepEqual(f.nativeState.defaultModel, prevDefault, 'missing second namespace must not partially mutate defaultModel')
+
+  // 6. llm/stream never rewrites native routing or ordinary turns.
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'ds', model: 'B', reasoningEffort: 'low', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
   assert.equal(f.llmStreams.at(-1).provider, 'ds')
   assert.equal(f.llmStreams.at(-1).model, 'B')
   assert.equal(f.llmStreams.at(-1).reasoningEffort, 'low')
 
-  // 4b. Unsupported review effort (`off` on `ds/B`, which only supports `low`/`medium`) is omitted safely.
-  f.config.autoReviewReasoningEffort = 'off'
-  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
-  assert.equal(f.llmStreams.at(-1).provider, 'ds')
-  assert.equal(f.llmStreams.at(-1).model, 'B')
-  assert.equal(f.llmStreams.at(-1).reasoningEffort, undefined)
-
-  // 5. Missing/unavailable provider safely falls back to the session model when autoReviewFallback is enabled.
-  f.config.autoReviewProvider = 'offline-provider'
-  f.config.autoReviewModel = 'ghost'
-  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', messages: [] })))
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', messages: [] })))
   assert.equal(f.llmStreams.at(-1).provider, 'gpt')
   assert.equal(f.llmStreams.at(-1).model, 'parent')
 })
 
-test('llm/stream taps auto-review usage once per call across session and routed modes and exposes it on /usage', async t => {
+test('llm/stream taps auto-review usage once per call across primary and native cross-model calls and exposes it on /usage', async t => {
   const f = await fixture({ withWebServer: true })
   t.after(() => f.rootCtx.fiber.dispose())
   const drain = async iter => { for await (const _ of iter) {} }
@@ -592,20 +669,16 @@ test('llm/stream taps auto-review usage once per call across session and routed 
     yield { type: 'finish', reason: { kind: 'stop' } }
   })())
 
-  // 1. Session-mode auto-review (no rewrite) is tracked once.
+  // 1. Primary-model auto-review is tracked once.
   await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
 
-  // 2. Rewritten subagent-mode auto-review (`ds/A`) is tracked ONCE (not double-counted on re-entry).
-  f.config.autoReviewMode = 'subagent'
-  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
+  // 2. Native cross-model auto-review (`ds/A`) is tracked ONCE.
+  await drain(f.ctx.llm.stream(Object.freeze({ provider: 'ds', model: 'A', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
 
-  // 3. With autoReviewFallback=false, a throwing custom review model (`ds/B`) fails strictly without calling the session model.
-  f.config.autoReviewMode = 'custom'
-  f.config.autoReviewProvider = 'ds'
-  f.config.autoReviewModel = 'B'
+  // 3. With autoReviewFallback=false, a throwing cross-model review (`ds/B`) fails strictly without calling primary.
   f.config.autoReviewFallback = false
   await assert.rejects(
-    drain(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] }))),
+    drain(f.ctx.llm.stream(Object.freeze({ provider: 'ds', model: 'B', purpose: 'auto-review', sessionId: 'existing', messages: [] }))),
     /review transport failure/,
   )
 
@@ -648,17 +721,14 @@ test('llm/stream taps auto-review usage once per call across session and routed 
   assert.equal(byKey.get('ds/B').totals.totalTokens, 440)
 })
 
-test('autoReviewFallback=true recovers from runtime errors and invalid JSON via session model, and respects user abort', async t => {
+test('autoReviewFallback=true recovers natively routed cross-model failures via session primary model and respects abort', async t => {
   const f = await fixture({ withWebServer: true })
   t.after(() => f.rootCtx.fiber.dispose())
   const collect = async iter => { const out = []; for await (const ch of iter) out.push(ch); return out }
 
-  f.config.autoReviewMode = 'custom'
-  f.config.autoReviewProvider = 'ds'
-  f.config.autoReviewModel = 'B'
   f.config.autoReviewFallback = true
 
-  // 1. Routed model throws at runtime -> falls back to session model (`gpt/parent`).
+  // 1. Natively routed review model (`ds/B`) throws at runtime -> falls back to session primary (`gpt/parent`).
   f.setStreamFactory(options => (async function* () {
     if (options.model === 'B') {
       yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 10 } }
@@ -668,12 +738,13 @@ test('autoReviewFallback=true recovers from runtime errors and invalid JSON via 
     yield { type: 'usage', usage: { inputTokens: 400, outputTokens: 20 } }
     yield { type: 'finish', reason: { kind: 'stop' } }
   })())
-  const chunks1 = await collect(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
+  const chunks1 = await collect(f.ctx.llm.stream(Object.freeze({ provider: 'ds', model: 'B', maxTokens: 99999, purpose: 'auto-review', sessionId: 'existing', messages: [] })))
   assert.equal(chunks1.some(c => c.type === 'text-delta' && c.text.includes('"allow"')), true)
   assert.equal(f.llmStreams.at(-1).provider, 'gpt')
   assert.equal(f.llmStreams.at(-1).model, 'parent')
+  assert.equal(f.llmStreams.at(-1).maxTokens, undefined, 'review model maxTokens must not leak onto primary fallback')
 
-  // 2. Routed model emits malformed non-JSON text -> falls back to session model.
+  // 2. Natively routed review model emits malformed non-JSON text -> falls back to session primary.
   f.setStreamFactory(options => (async function* () {
     if (options.model === 'B') {
       yield { type: 'text-delta', index: 0, text: 'Looks completely fine to me!' }
@@ -685,11 +756,11 @@ test('autoReviewFallback=true recovers from runtime errors and invalid JSON via 
     yield { type: 'usage', usage: { inputTokens: 450, outputTokens: 25 } }
     yield { type: 'finish', reason: { kind: 'stop' } }
   })())
-  const chunks2 = await collect(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
+  const chunks2 = await collect(f.ctx.llm.stream(Object.freeze({ provider: 'ds', model: 'B', purpose: 'auto-review', sessionId: 'existing', messages: [] })))
   assert.equal(chunks2.some(c => c.type === 'text-delta' && c.text.includes('"deny"')), true)
   assert.equal(f.llmStreams.at(-1).model, 'parent')
 
-  // 3. User-aborted request never falls back to the main model.
+  // 3. User-aborted request never falls back to the primary model.
   const abortController = new AbortController()
   const countBeforeAbort = f.llmStreams.length
   f.setStreamFactory(options => (async function* () {
@@ -697,20 +768,146 @@ test('autoReviewFallback=true recovers from runtime errors and invalid JSON via 
     throw new Error('aborted by caller')
   })())
   await assert.rejects(
-    collect(f.ctx.llm.stream(Object.freeze({ provider: 'gpt', model: 'parent', purpose: 'auto-review', sessionId: 'existing', signal: abortController.signal, messages: [] }))),
+    collect(f.ctx.llm.stream(Object.freeze({ provider: 'ds', model: 'B', purpose: 'auto-review', sessionId: 'existing', signal: abortController.signal, messages: [] }))),
     /aborted by caller/,
   )
   assert.equal(f.llmStreams.length, countBeforeAbort + 1, 'aborted call must not invoke fallback')
 
-  // Verify /usage reflects fallbackCount=2 and failedCount=3 (2 fallbacks + 1 abort).
+  // 3b. Abort occurring during fallback resolveCallConfig must NOT invoke a fallback stream.
+  const abortDuringResolve = new AbortController()
+  const countBeforeResolveAbort = f.llmStreams.length
+  const origResolve = f.ctx.llm.resolveCallConfig
+  f.ctx.llm.resolveCallConfig = async (route, sig) => {
+    abortDuringResolve.abort(new Error('stopped during resolve'))
+    sig?.throwIfAborted()
+    return origResolve(route, sig)
+  }
+  f.setStreamFactory(() => (async function* () {
+    yield { type: 'text-delta', index: 0, text: 'malformed output' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })())
+  await assert.rejects(
+    collect(f.ctx.llm.stream(Object.freeze({ provider: 'ds', model: 'B', purpose: 'auto-review', sessionId: 'existing', signal: abortDuringResolve.signal, messages: [] }))),
+    /stopped during resolve/,
+  )
+  f.ctx.llm.resolveCallConfig = origResolve
+  assert.equal(f.llmStreams.length, countBeforeResolveAbort + 1, 'abort during fallback resolveCallConfig must not start fallback stream')
+
+  // Verify /usage reflects fallbackCount=3 and failedCount=4 (2 recovered fallbacks + 1 stream abort + 1 resolve abort).
   const usageRoute = f.routes.get('/model-delegation/usage')
   let body = null
   const req = Object.assign(new EventEmitter(), { method: 'GET', url: '/model-delegation/usage?sessionId=existing', headers: { host: '127.0.0.1:4242' } })
   const res = Object.assign(new EventEmitter(), { writeHead() {}, end(t) { body = JSON.parse(t) } })
   await usageRoute.handler(req, res, { principal: { kind: 'owner' } })
-  assert.equal(body.autoReview.fallbackCount, 2)
-  assert.equal(body.autoReview.failedCount, 3)
-  assert.equal(body.autoReview.calls, 5)
+  assert.equal(body.autoReview.fallbackCount, 3)
+  assert.equal(body.autoReview.failedCount, 4)
+  assert.equal(body.autoReview.calls, 6)
+})
+
+test('real DSH 0.4 LlmRuntime.prepareCall + AuxiliaryModel works end-to-end with auto-review observation and fallback', async t => {
+  const rootCtx = new Context()
+  t.after(() => rootCtx.fiber.dispose())
+
+  await rootCtx.plugin(nativeLlm.LlmRuntime)
+  await rootCtx.plugin(nativeAux.AuxiliaryModel, {})
+
+  const observedCalls = []
+  let failReviewModel = false
+  class FakeAdapter extends nativeLlm.LlmAdapter {
+    describeProvider(provider) { return { id: provider, name: provider } }
+    async listModels(provider) {
+      return provider === 'ds'
+        ? [{ id: 'review-fast', name: 'Review Fast', reasoning: { efforts: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }], defaultEffort: 'low' } }]
+        : [{ id: 'main-pro', name: 'Main Pro', reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'high' } }]
+    }
+    async resolveModel(provider, model) {
+      const list = await this.listModels(provider)
+      const found = list.find(m => m.id === model)
+      return found ? { provider, ...found } : { provider, id: model, name: model }
+    }
+    async *stream(options) {
+      observedCalls.push({ provider: options.provider, model: options.model, reasoningEffort: options.reasoningEffort, purpose: options.purpose })
+      if (options.model === 'review-fast' && failReviewModel) {
+        yield { type: 'text-delta', index: 0, text: 'invalid non-json response' }
+        yield { type: 'usage', usage: { inputTokens: 120, outputTokens: 12 } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      yield { type: 'text-delta', index: 0, text: '{"risk":"low","decision":"allow"}' }
+      yield { type: 'usage', usage: { inputTokens: 250, outputTokens: 25 } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  const adapter = new FakeAdapter()
+  const disposeAdapter = rootCtx.llm.registerAdapter(['gpt', 'ds'], adapter)
+  t.after(disposeAdapter)
+
+  // Register real auxiliary-model preference for `auto-review` -> ds/review-fast (effort: off).
+  const disposePref = rootCtx.auxiliaryModel.registerPreference('auto-review', () => ({
+    model: { provider: 'ds', model: 'review-fast' },
+    reasoningEffort: 'off',
+  }))
+  t.after(disposePref)
+
+  const liveAgent = {
+    id: 'root-e2e',
+    session: { header: { id: 'root-e2e' }, ownEvents: () => [] },
+    model: { current: () => ({ provider: 'gpt', model: 'main-pro', reasoningEffort: 'high' }) },
+  }
+  rootCtx.provide('tools', { register: () => () => {}, get: () => null })
+  rootCtx.provide('agents', { list: () => [liveAgent], get: id => id === 'root-e2e' ? liveAgent : undefined })
+  rootCtx.provide('subagents', { getProvider: () => null, rootOf: a => a })
+  rootCtx.provide('systemPrompt', { context: () => () => {}, getContextOrder: () => 120 })
+
+  const routes = new Map()
+  rootCtx.provide('webServer', {
+    getOrigin: () => 'http://127.0.0.1:4242',
+    register(entry) { routes.set(entry.path, entry); return () => routes.delete(entry.path) },
+  })
+
+  await rootCtx.plugin({ inject: host.inject, apply: inner => host.apply(inner, { autoReviewFallback: true }) })
+
+  // Invoke Auto Review the EXACT way DSH 0.4 `@deepseek-ai/dsh-experimental-auto-review` does:
+  // AuxiliaryModel.bindSlot -> slot.resolve -> llm.prepareCall -> prepared.stream(options).
+  const slot = nativeAux.AuxiliaryModel.bindSlot(rootCtx, {
+    id: 'auto-review', defaultModel: 'primary', defaultEffort: 'inherit', label: { en: 'Auto review' },
+  })
+  const runReview = async () => {
+    const { route, configure } = await slot.resolve({ provider: 'gpt', model: 'main-pro' })
+    const prepared = await rootCtx.llm.prepareCall({ ...route, temperature: 0 }, undefined, configure)
+    const options = Object.freeze({
+      ...prepared.config,
+      system: 'REVIEW_POLICY',
+      messages: [],
+      sessionId: 'root-e2e',
+      purpose: 'auto-review',
+    })
+    const out = []
+    for await (const chunk of prepared.stream(options)) out.push(chunk)
+    return out
+  }
+
+  // 1. Healthy natively-routed review runs on ds/review-fast with effort=off.
+  const okChunks = await runReview()
+  assert.equal(okChunks.some(c => c.type === 'text-delta' && c.text.includes('"allow"')), true)
+  assert.deepEqual(observedCalls.at(-1), { provider: 'ds', model: 'review-fast', reasoningEffort: 'off', purpose: 'auto-review' })
+
+  // 2. Broken review output from ds/review-fast seamlessly falls back to gpt/main-pro (effort=high).
+  failReviewModel = true
+  const fbChunks = await runReview()
+  assert.equal(fbChunks.some(c => c.type === 'text-delta' && c.text.includes('"allow"')), true)
+  assert.deepEqual(observedCalls.at(-2), { provider: 'ds', model: 'review-fast', reasoningEffort: 'off', purpose: 'auto-review' })
+  assert.deepEqual(observedCalls.at(-1), { provider: 'gpt', model: 'main-pro', reasoningEffort: 'high', purpose: 'auto-review' })
+
+  // 3. Usage endpoint reports 3 total calls (1 ok + 1 failed/fallback + 1 fallback ok) and fallbackCount=1.
+  let body = null
+  const req = Object.assign(new EventEmitter(), { method: 'GET', url: '/model-delegation/usage?sessionId=root-e2e', headers: { host: '127.0.0.1:4242' } })
+  const res = Object.assign(new EventEmitter(), { writeHead() {}, end(text) { body = JSON.parse(text) } })
+  await routes.get('/model-delegation/usage').handler(req, res, { principal: { kind: 'owner' } })
+  assert.equal(body.autoReview.calls, 3)
+  assert.equal(body.autoReview.failedCount, 1)
+  assert.equal(body.autoReview.fallbackCount, 1)
+  assert.equal(body.autoReview.runningCount, 0)
 })
 
 test('agent/created applies defaultReasoningEffort only to ordinary fresh non-fork subagents', async t => {
@@ -769,4 +966,13 @@ test('agent/created applies defaultReasoningEffort only to ordinary fresh non-fo
   const resumedChild = makeChild({ id: 'child-resume' })
   await f.rootCtx.serial('agent/created', { agent: resumedChild, source: 'resume' })
   assert.deepEqual(resumedChild.selections, [])
+
+  // 7. Parent-inherit mode (`defaultModel` unset) also respects explicit `agent.options.reasoningEffort`.
+  f.nativeState.defaultModel = undefined
+  const inheritExplicit = makeChild({ id: 'child-inherit-explicit', route: { provider: 'gpt', model: 'parent' }, explicitEffort: 'high' })
+  await f.rootCtx.serial('agent/created', { agent: inheritExplicit, source: 'create' })
+  assert.deepEqual(inheritExplicit.selections, [])
+  const inheritNormal = makeChild({ id: 'child-inherit-normal', route: { provider: 'gpt', model: 'parent' } })
+  await f.rootCtx.serial('agent/created', { agent: inheritNormal, source: 'create' })
+  assert.deepEqual(inheritNormal.selections, [{ provider: 'gpt', model: 'parent', reasoningEffort: 'low' }])
 })

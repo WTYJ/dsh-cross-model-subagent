@@ -1,10 +1,10 @@
 # 模型分工（Model Delegation）
 
-**DSH 0.3+ 原生同步控制中心 & 分工观测插件**：在聊天输入框原地切换默认子代理模型、实时观测主/子代理 Token 分流占比与耗时，并在统一面板中管理 DSH 原生子智能体模型、自主选模白名单、递归与并行上限，以及 Agent Teams 协作设置。
+**DSH 0.4+ 原生同步控制中心 & 分工观测插件**：在聊天输入框原地切换默认子代理模型与自动审查模型、实时观测主/子代理 Token 分流占比与耗时，并在统一面板中管理 DSH 原生子智能体模型、自主选模白名单、递归与并行上限、自动审查辅助模型以及 Agent Teams 协作设置。
 
-- **零侵入原生同步**：不包装或替换 `@deepseek-ai/dsh-tool-subagent` 或 `@deepseek-ai/dsh-experimental-auto-review`，所有设置直连 DSH 官方命名空间、远程接口与 `llm/stream` 路由钩子，与官方界面双向实时同步，天然兼容 `standard` / `ptc` / `cordis` 及自定义预设。
+- **零侵入原生同步**：不包装或替换 `@deepseek-ai/dsh-tool-subagent`、`@deepseek-ai/dsh-experimental-auto-review`、`@deepseek-ai/dsh-auxiliary-model` 或 `@deepseek-ai/dsh-agent-team`，所有官方已有设置均直连 DSH 官方命名空间与远程接口，与官方界面双向实时同步，天然兼容 `standard` / `ptc` / `cordis` 及自定义预设。
 - **仓库**：<https://github.com/WTYJ/dsh-cross-model-subagent>
-- **包名**：`dsh-cross-model-subagent`（当前版本 `v1.5.0`）
+- **包名**：`dsh-cross-model-subagent`（当前版本 `v1.7.0`）
 
 ---
 
@@ -15,7 +15,7 @@
 在终端执行（或在 DSH **Plugins → Add plugin** 中填入同一地址）：
 
 ```sh
-dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#3ed3339b1a6341d9951c8bfb3130144eee04b91d
+dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#4505d01f1672d8ded95ba31c79977c6335d4b758
 ```
 
 > 固定到完整的 40 位提交号是 DSH 启用 Git 页内自更新的前提。旧包名（`@wtyj/dsh-cross-model-subagent` / `@local/dsh-cross-model-subagent`）或本地 `link:` 安装的迁移方法见 [docs/PUBLISHING.md](docs/PUBLISHING.md#3-迁移旧包名或本地链接安装)。
@@ -38,7 +38,7 @@ dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#3ed3339b1a63
 点击展开固定尺寸（`352×564`）双标签浮层：
 - **快捷设置**：
   - 原地切换 **默认子智能体模型** 与 **思考强度**（手动选定具体模型时，如本会话团队协作尚未开启会自动打开；思考强度列表随模型真实支持档位动态更新）。
-  - 原地切换 **自动审查模型**、**审查思考强度** 与 **审查异常回退主模型** 开关（沿用当前会话模型 / 跟随默认子智能体模型 / 指定独立审查模型）。
+  - 原地切换 **自动审查模型**、**审查思考强度**（直连 DSH 0.4 原生 `auxiliary-model-auto-review`：当前会话主模型 / 共享辅助模型 / 指定独立审查模型）与 **审查异常回退主模型** 开关。
   - 快捷开关 **允许智能体自主选模** 与 **本会话团队协作**（已有模型请求的会话关闭前会二次确认）。
   - 底部显示当前最大深度/并行上限摘要，以及 **「全部设置 →」** 跳转入口。
 - **会话用量**（带子代理数量角标）：
@@ -59,12 +59,14 @@ dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#3ed3339b1a63
 - **子智能体模型**（直连 `subagent-model-selection-settings`，与 **Plugins → 子智能体** 双向同步）：
   - **默认子智能体模型**（`defaultModel`）与 **默认思考强度**（`defaultReasoningEffort`）：对所有会话的下一次普通 `subagent` 委派即时生效（`subagent_fork` 保持原生父模型与缓存语义，不覆盖主代理显式指定的模型与思考强度）。
   - **智能体自主选模**（`enabled` / `allowedModels`）：开启时至少勾选一个白名单模型，关闭时保留已勾选列表。
-- **自动审查模型**（零侵入 `llm/stream` 路由）：当会话开启 DSH 实验性「自动审查」权限模式时，可将工具调用前的 `purpose: "auto-review"` 审查请求路由至默认子智能体模型或独立审查模型，并支持手动指定 **审查思考强度** 与 **审查异常时自动回退主模型** 开关（默认开启，报错/限流/超时/离线或输出不合规 JSON 时自动无缝切回会话主模型并在用量中记录回退次数）。
+- **共享辅助模型与自动审查**（直连 DSH 0.4 原生 `auxiliary-model` 与 `auxiliary-model-auto-review`，与 **设置 → 模型 → 辅助模型** 双向同步）：
+  - **共享辅助模型**：支持「自动选择（官方默认）」或指定任意固定模型及思考强度，统一控制标题、翻译、时间线以及指向共享辅助的自动审查。
+  - **自动审查模型**：支持选择当前会话主模型（`primary`）、共享辅助模型（`auxiliary`）或指定独立审查模型及审查思考强度，并叠加插件专属 **审查异常时自动回退主模型** 开关（默认开启，跨模型审查流报错/限流/超时或输出不合规 JSON 时自动无缝切回会话主模型并在用量中记录回退次数）。
 - **子智能体限制**（直连 `subagent`，与 **Plugins → 子智能体 → 限制** 双向同步）：
   - **最大递归深度**（`maxDepth ≥ 0`）与 **并行上限**（`maxActiveSubagents ≥ 1`），支持一键恢复默认。
 - **团队协作**：
-  - **新会话默认**：为之后新建的根会话自动开启 Agent Teams。
-  - **已有会话开关**：选择任意根会话直连官方 `remote.agentTeams.setEnabled` 切换状态，与对话模型菜单实时同步。
+  - **新会话默认**（直连 DSH 0.4 原生 `agent-team.defaultEnabled`）：与对话模型菜单的团队协作开关双向同步，控制新建根会话是否默认开启 Agent Teams。
+  - **已有会话开关**：选择任意根会话直连官方 `remote:agentTeams.setEnabled` 切换状态，与对话模型菜单实时同步。
 
 ### 4. 可拖动「团队协作已开始」浮窗
 启用 Agent Teams 的会话有新成员加入时，右上角弹出成员模型确认浮窗：
@@ -78,9 +80,9 @@ dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#3ed3339b1a63
 
 ## 实现架构与范围
 
-- **配置同步**：直接读写 DSH 官方 `subagent-model-selection-settings` 与 `subagent` 命名空间，不维护私有的委派工具包装层；旧版遗留配置字段升级后会被安全忽略。
+- **配置同步**：直接读写 DSH 官方 `subagent-model-selection-settings`、`subagent`、`auxiliary-model`、`auxiliary-model-auto-review` 与 `agent-team` 命名空间，不维护私有的委派或路由重复配置；旧版遗留配置字段升级后会被安全忽略。
 - **系统提示上下文**：默认执行模型生效时，在根代理的系统提示上下文中注入简洁分工提示语。
-- **Host 路由**：通过 DSH 0.3 `webServer`（`auth: 'required'` + `owner` Peer 鉴权）提供：
+- **Host 路由**：通过 DSH 0.4 `webServer`（`auth: 'required'` + `owner` Peer 鉴权）提供：
   - `POST /model-delegation/update`：页内版本检查与升级。
   - `POST|GET /model-delegation/status`：当前路由与配置状态摘要。
   - `POST|GET /model-delegation/team-models`：实时团队成员模型确认。
@@ -92,8 +94,8 @@ dsh plugin add https://github.com/WTYJ/dsh-cross-model-subagent.git#3ed3339b1a63
 
 | 工具名 | 说明 |
 | --- | --- |
-| `cross_model_subagent_status` | 查看 DSH 原生默认子代理模型、显式选模白名单、递归/并行限制及当前（或指定）根会话的委派状态。 |
-| `cross_model_subagent_configure` | 直接编辑并同步 DSH 原生设置（默认模型、自主选模开关与白名单、递归/并行上限）及自动审查模型路由，路由经实时目录校验后持久化。 |
+| `cross_model_subagent_status` | 查看 DSH 原生默认子代理模型、显式选模白名单、递归/并行限制、共享辅助模型、自动审查模型、新会话团队默认及当前（或指定）根会话的委派状态。 |
+| `cross_model_subagent_configure` | 直接编辑并同步 DSH 原生设置（默认子代理模型、自主选模开关与白名单、递归/并行上限、全局共享辅助模型、自动审查模型/思考强度、新会话团队协作默认）以及插件级默认思考强度和审查主模型兜底开关。 |
 | `cross_model_subagent_update` | `action: check` 检查远端版本状态；`action: apply` 按校验过的版本与固定提交号触发安装。 |
 
 更多详情与发布维护说明见 [docs/DETAIL.md](docs/DETAIL.md) 和 [docs/PUBLISHING.md](docs/PUBLISHING.md)。

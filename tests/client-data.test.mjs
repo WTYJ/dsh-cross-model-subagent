@@ -6,7 +6,7 @@ import vm from 'node:vm'
 // Evaluate only the pure data block. No module loader, React, browser, or DOM is simulated.
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const pure = source.split('// BEGIN PURE HELPERS')[1].split('// END PURE HELPERS')[0]
-const helpers = vm.runInNewContext(`(() => { ${pure}; return { routeKey, routeFromKey, sessionRows, defaultValue, defaultReasoningValue, allowlistValue, toggleAllowedRoute, allowlistOps, limitsValue, parseLimit, limitsOps, beginEdit, isDirty, rebaseDraft, draftOverlaps, globalOps, autoReviewValue, autoReviewOps, autoReviewSelectValue, autoReviewFromSelectValue, catalogModelOf, reasoningChoicesFor, effortOptionLabel, compatibleEffort, acceptedWrite, shortModelName, disambiguatedModelLabel, quickChipSummary, shouldAutoEnableTeam, popoverPosition, clampNoticePosition, formatTokensCompact, formatDurationCompact, sameRouteIdentity, isOwnBundleSubject, observeTeam, teamNotifications, teamMemberLookupIds, teamMemberBatch } })()`)
+const helpers = vm.runInNewContext(`(() => { ${pure}; return { routeKey, routeFromKey, sessionRows, defaultValue, defaultReasoningValue, allowlistValue, toggleAllowedRoute, allowlistOps, limitsValue, parseLimit, limitsOps, beginEdit, isDirty, rebaseDraft, draftOverlaps, globalOps, nativeAutoReviewValue, sharedAuxiliaryValue, nativeAuxiliaryValue, nativeAuxiliaryOps, resolveAuxiliaryPreviewRoute, nativeAutoReviewOps, autoReviewFallbackValue, agentTeamDefaultValue, autoReviewSelectValue, autoReviewFromSelectValue, catalogModelOf, reasoningChoicesFor, effortOptionLabel, compatibleEffort, acceptedWrite, shortModelName, disambiguatedModelLabel, quickChipSummary, shouldAutoEnableTeam, popoverPosition, clampNoticePosition, formatTokensCompact, formatDurationCompact, sameRouteIdentity, isOwnBundleSubject, observeTeam, teamNotifications, teamMemberLookupIds, teamMemberBatch } })()`)
 const plain = value => JSON.parse(JSON.stringify(value))
 
 test('client session rows use id, keep titles/current status, projections, and filter subagents', () => {
@@ -43,6 +43,18 @@ test('team notices ignore the loaded catalog and collect only newly started memb
   assert.equal(disabled.announced, false)
   assert.equal(helpers.observeTeam(disabled, true, [old, a, b]), disabled)
   assert.equal(helpers.observeTeam(expanded, undefined, undefined), expanded)
+
+  // Fresh conversation mount: old historical member is baselined, while a brand-new live
+  // member created seconds ago (e.g. during hero->composer transition) IS announced immediately.
+  const now = 1_800_000_000_000
+  const historical = { id: 'hist', createdAt: now - 120_000 }
+  const freshSpawn = { id: 'live-1', createdAt: now - 2_000 }
+  const mixed = helpers.observeTeam(null, true, [historical, freshSpawn], now)
+  assert.equal(mixed.announced, true)
+  assert.deepEqual(plain(mixed.members), [freshSpawn])
+  const onlyHist = helpers.observeTeam(null, true, [historical], now)
+  assert.equal(onlyHist.announced, false)
+  assert.deepEqual(plain(onlyHist.members), [])
 })
 
 test('temporary dismissal waits for a new member while muting baselines unseen members', () => {
@@ -61,6 +73,11 @@ test('temporary dismissal waits for a new member while muting baselines unseen m
   assert.equal(notice.getSnapshot(), null)
   notice.observe('root', true, [a, b, c, d])
   assert.deepEqual(plain(notice.getSnapshot().members), [d])
+  // Manual open / preview works on demand and dismisses cleanly.
+  notice.open({ sessionId: '__preview__', preview: true, members: [] })
+  assert.equal(notice.getSnapshot().preview, true)
+  notice.dismiss('__preview__')
+  assert.equal(notice.getSnapshot(), null)
 })
 
 test('new members reuse confirmed models while each manual refresh checks all members once', () => {
@@ -220,29 +237,80 @@ test('quick-entry helpers format short model names, chip summaries, and clamped 
   assert.deepEqual(plain(helpers.clampNoticePosition({ left: 1100, top: 750 }, { width: 340, height: 180 }, { width: 1200, height: 800 })), { left: 848, top: 608 })
   assert.deepEqual(plain(helpers.clampNoticePosition({ left: 300.6, top: 220.4 }, { width: 340, height: 180 }, { width: 1200, height: 800 })), { left: 301, top: 220 })
 
-  const reviewDef = helpers.autoReviewValue({})
+  const reviewDef = helpers.nativeAutoReviewValue({})
   assert.deepEqual(plain(reviewDef), {
-    autoReviewMode: 'session', autoReviewProvider: '', autoReviewModel: '',
-    autoReviewReasoningEffort: '', autoReviewFallback: true,
+    mode: 'primary', provider: '', model: '', reasoningEffort: '',
   })
   assert.equal(helpers.autoReviewSelectValue(reviewDef), '')
-  const reviewSub = helpers.autoReviewValue({ autoReviewMode: 'subagent' })
-  assert.equal(helpers.autoReviewSelectValue(reviewSub), '__subagent__')
-  const reviewCustom = helpers.autoReviewValue({
-    autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'org/flash',
-    autoReviewReasoningEffort: 'low', autoReviewFallback: false,
+  const reviewAux = helpers.nativeAutoReviewValue({ model: 'auxiliary', reasoningEffort: 'low' })
+  assert.equal(helpers.autoReviewSelectValue(reviewAux), '__auxiliary__')
+  const reviewCustom = helpers.nativeAutoReviewValue({
+    model: { provider: 'ds', model: 'org/flash' },
+    reasoningEffort: 'low',
   })
   const key = helpers.autoReviewSelectValue(reviewCustom)
-  assert.deepEqual(plain(helpers.autoReviewFromSelectValue(key)), { autoReviewMode: 'custom', autoReviewProvider: 'ds', autoReviewModel: 'org/flash' })
-  assert.deepEqual(plain(helpers.autoReviewFromSelectValue('__subagent__')), { autoReviewMode: 'subagent' })
-  assert.deepEqual(plain(helpers.autoReviewFromSelectValue('')), { autoReviewMode: 'session' })
-  assert.deepEqual(plain(helpers.autoReviewOps(reviewDef, reviewCustom)), [
-    { op: 'set', path: ['autoReviewMode'], value: 'custom' },
-    { op: 'set', path: ['autoReviewProvider'], value: 'ds' },
-    { op: 'set', path: ['autoReviewModel'], value: 'org/flash' },
-    { op: 'set', path: ['autoReviewReasoningEffort'], value: 'low' },
-    { op: 'set', path: ['autoReviewFallback'], value: false },
+  assert.deepEqual(plain(helpers.autoReviewFromSelectValue(key)), { mode: 'custom', provider: 'ds', model: 'org/flash' })
+  assert.deepEqual(plain(helpers.autoReviewFromSelectValue('__auxiliary__')), { mode: 'auxiliary', provider: '', model: '' })
+  assert.deepEqual(plain(helpers.autoReviewFromSelectValue('')), { mode: 'primary', provider: '', model: '' })
+  assert.deepEqual(plain(helpers.nativeAutoReviewOps(reviewDef, reviewCustom)), [
+    { op: 'set', path: ['model'], value: { provider: 'ds', model: 'org/flash' } },
+    { op: 'set', path: ['reasoningEffort'], value: 'low' },
   ])
+  assert.deepEqual(plain(helpers.nativeAutoReviewOps(reviewCustom, { ...reviewCustom, reasoningEffort: '' })), [
+    { op: 'unset', path: ['reasoningEffort'] },
+  ])
+  assert.deepEqual(plain(helpers.nativeAutoReviewOps(reviewCustom, { mode: 'auxiliary', provider: '', model: '', reasoningEffort: '' })), [
+    { op: 'set', path: ['model'], value: 'auxiliary' },
+    { op: 'unset', path: ['reasoningEffort'] },
+  ])
+  assert.equal(helpers.autoReviewFallbackValue({}), true)
+  assert.equal(helpers.autoReviewFallbackValue({ autoReviewFallback: false }), false)
+  assert.equal(helpers.agentTeamDefaultValue({}), false)
+  assert.equal(helpers.agentTeamDefaultValue({ defaultEnabled: true }), true)
+
+  const sharedAuto = helpers.sharedAuxiliaryValue({ model: 'automatic', reasoningEffort: 'low' })
+  const sharedFixed = helpers.sharedAuxiliaryValue({ model: { provider: 'ds', model: 'A' }, reasoningEffort: 'off' })
+  const auxDef = helpers.nativeAuxiliaryValue({})
+  assert.deepEqual(plain(auxDef), { mode: 'automatic', provider: '', model: '', reasoningEffort: '' })
+  const auxCustom = helpers.nativeAuxiliaryValue({ model: { provider: 'ds', model: 'A' }, reasoningEffort: 'low' })
+  assert.deepEqual(plain(helpers.nativeAuxiliaryOps(auxDef, auxCustom)), [
+    { op: 'set', path: ['model'], value: { provider: 'ds', model: 'A' } },
+    { op: 'set', path: ['reasoningEffort'], value: 'low' },
+  ])
+  assert.deepEqual(plain(helpers.nativeAuxiliaryOps(auxCustom, { mode: 'automatic', provider: '', model: '', reasoningEffort: '' })), [
+    { op: 'set', path: ['model'], value: 'automatic' },
+    { op: 'unset', path: ['reasoningEffort'] },
+  ])
+  assert.deepEqual(plain(helpers.resolveAuxiliaryPreviewRoute(
+    { mode: 'auxiliary' }, sharedAuto,
+    { auxiliaryAutomatic: { provider: 'ds', model: 'flash' }, default: { provider: 'gpt', model: 'main' } },
+    null,
+  )), { provider: 'ds', model: 'flash' })
+  assert.deepEqual(plain(helpers.resolveAuxiliaryPreviewRoute(
+    { mode: 'auxiliary' }, sharedFixed,
+    { auxiliaryAutomatic: 'primary', default: { provider: 'gpt', model: 'main' } },
+    null,
+  )), { provider: 'ds', model: 'A' })
+  assert.equal(helpers.resolveAuxiliaryPreviewRoute(
+    { mode: 'auxiliary' }, sharedAuto,
+    { auxiliaryAutomatic: 'primary', default: { provider: 'gpt', model: 'main' } },
+    null,
+  ), null, 'automatic->primary without a session route must not fall back to catalog.default')
+  assert.equal(helpers.resolveAuxiliaryPreviewRoute(
+    { mode: 'primary' }, sharedAuto,
+    { default: { provider: 'gpt', model: 'main' } },
+    null,
+  ), null, 'global primary mode must not lock reasoning choices to catalog.default')
+  assert.equal(helpers.resolveAuxiliaryPreviewRoute(
+    { mode: 'custom', provider: '', model: '' }, sharedAuto,
+    { default: { provider: 'gpt', model: 'main' } },
+    { provider: 'magpie', model: 'kimi' },
+  ), null, 'unset custom route must return null rather than falling back to session or default')
+  assert.deepEqual(plain(helpers.resolveAuxiliaryPreviewRoute(
+    { mode: 'primary' }, sharedAuto,
+    { default: { provider: 'gpt', model: 'main' } },
+    { provider: 'magpie', model: 'kimi' },
+  )), { provider: 'magpie', model: 'kimi' })
 
   const cat = {
     groups: [{

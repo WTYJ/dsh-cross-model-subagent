@@ -18,8 +18,9 @@ test('team models come from own requests, not seeded requests or configured defa
 })
 
 test('team lookup reads live children and completed children via DSH 0.3 readSession', async () => {
-  const rootSession = session([member('live'), member('cold'), member('forked-cold'), member('external', 'external')])
-  const live = { session: session([request(model('first', 'explicit'))], 'subagent') }
+  const rootSession = session([member('live'), member('live-fresh'), member('cold'), member('forked-cold'), member('external', 'external')])
+  const live = { session: session([request(model('first', 'explicit'))], 'subagent'), model: { current: () => model('other', 'unused') } }
+  const liveFresh = { session: session([], 'subagent'), model: { current: () => model('ds', 'flash-live') } }
   const root = { session: rootSession, model: { current: () => model('root', 'current') } }
   const readIds = []
   let enabled = true
@@ -36,15 +37,16 @@ test('team lookup reads live children and completed children via DSH 0.3 readSes
       },
     },
   }
-  const agents = new Map([['root', root], ['live', live]])
+  const agents = new Map([['root', root], ['live', live], ['live-fresh', liveFresh]])
   const ctx = { agents, get: name => services[name] }
   const signal = new AbortController().signal
-  const result = await readTeamModels(ctx, 'root', ['live', 'external', 'unrelated', 'cold', 'forked-cold', 'live'], signal)
+  const result = await readTeamModels(ctx, 'root', ['live', 'live-fresh', 'external', 'unrelated', 'cold', 'forked-cold', 'live'], signal)
   assert.deepEqual(result, {
     enabled: true,
     parentRoute: model('root', 'current'),
     members: [
       { id: 'live', route: model('first', 'explicit') },
+      { id: 'live-fresh', route: model('ds', 'flash-live') },
       { id: 'cold', route: model('second', 'completed') },
       { id: 'forked-cold', route: null },
       { id: 'external', route: null },

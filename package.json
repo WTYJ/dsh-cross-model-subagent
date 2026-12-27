@@ -1,12 +1,12 @@
 {
   "name": "dsh-cross-model-subagent",
-  "version": "1.5.0",
+  "version": "1.7.0",
   "private": true,
   "type": "module",
   "repository": { "type": "git", "url": "git+https://github.com/WTYJ/dsh-cross-model-subagent.git" },
   "homepage": "https://github.com/WTYJ/dsh-cross-model-subagent",
   "license": "MIT",
-  "description": "DSH 0.3+ native-synced control center for Subagent default models, model selection allowlists, recursion/parallelism limits, Agent Teams toggles, new-member model notices, and in-page Git updates.",
+  "description": "DSH 0.4+ native-synced control center for Subagent default models, allowlists, shared auxiliary & Auto Review models with main-model fallback, limits, Agent Teams toggles, draggable member notices, and in-page Git updates.",
   "previousNames": [
     "@wtyj/dsh-cross-model-subagent",
     "@local/dsh-cross-model-subagent"

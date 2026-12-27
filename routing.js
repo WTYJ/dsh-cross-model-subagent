@@ -1,8 +1,15 @@
 /** Pure plugin preference helpers and native settings mutation builders.
  *
- * All subagent execution settings live in DSH's official namespaces:
+ * Subagent, Shared Auxiliary, Auto Review model/effort, and Agent Teams default
+ * settings live in DSH 0.4.0+'s official namespaces:
  * - `subagent-model-selection-settings`: `defaultModel`, `enabled`, `allowedModels`
  * - `subagent`: `maxDepth`, `maxActiveSubagents`
+ * - `auxiliary-model`: `model` (`'automatic' | { provider, model }`), `reasoningEffort`
+ * - `auxiliary-model-auto-review`: `model` (`'primary' | 'auxiliary' | { provider, model }`), `reasoningEffort`
+ * - `agent-team`: `defaultEnabled`
+ *
+ * Only plugin-exclusive preferences (`defaultReasoningEffort`, `autoReviewFallback`,
+ * `muteTeamNotice`, `showComposerShortcut`) remain in the plugin namespace.
  *
  * This module validates inputs and constructs atomic `settings.mutate` ops so
  * edits from this plugin stay 100% identical to and synced with DSH's built-in
@@ -11,7 +18,8 @@ function readField(value) {
   return value && typeof value.get === 'function' ? value.get() : value
 }
 
-export const AUTO_REVIEW_MODES = ['session', 'subagent', 'custom']
+export const NATIVE_AUTO_REVIEW_MODES = ['primary', 'auxiliary', 'custom']
+export const NATIVE_AUXILIARY_MODES = ['automatic', 'custom']
 
 export function normalizeEffort(value) {
   if (value === undefined || value === null || value === '') return ''
@@ -20,40 +28,66 @@ export function normalizeEffort(value) {
 }
 
 export function snapshotSettings(config) {
-  const rawMode = readField(config?.autoReviewMode)
-  const autoReviewMode = AUTO_REVIEW_MODES.includes(rawMode) ? rawMode : 'session'
-  const rawProvider = readField(config?.autoReviewProvider)
-  const rawModel = readField(config?.autoReviewModel)
   const rawDefaultEffort = readField(config?.defaultReasoningEffort)
-  const rawReviewEffort = readField(config?.autoReviewReasoningEffort)
   return {
-    forceAgentTeams: readField(config?.forceAgentTeams) === true,
     muteTeamNotice: readField(config?.muteTeamNotice) === true,
     showComposerShortcut: readField(config?.showComposerShortcut) !== false,
     defaultReasoningEffort: typeof rawDefaultEffort === 'string' ? rawDefaultEffort.trim() : '',
-    autoReviewMode,
-    autoReviewProvider: typeof rawProvider === 'string' ? rawProvider.trim() : '',
-    autoReviewModel: typeof rawModel === 'string' ? rawModel.trim() : '',
-    autoReviewReasoningEffort: typeof rawReviewEffort === 'string' ? rawReviewEffort.trim() : '',
     autoReviewFallback: readField(config?.autoReviewFallback) !== false,
   }
 }
 
-export function resolveAutoReviewRoute(settings, nativeDefaultRoute) {
-  const mode = AUTO_REVIEW_MODES.includes(settings?.autoReviewMode) ? settings.autoReviewMode : 'session'
-  if (mode === 'session') return { mode: 'session', route: null, fallback: false }
-  if (mode === 'subagent') {
-    if (nativeDefaultRoute && typeof nativeDefaultRoute.provider === 'string' && nativeDefaultRoute.provider.trim()
-      && typeof nativeDefaultRoute.model === 'string' && nativeDefaultRoute.model.trim()) {
-      return { mode: 'subagent', route: checkedRoute(nativeDefaultRoute.provider, nativeDefaultRoute.model), fallback: false }
+export function normalizeNativeAuxiliary(value) {
+  const rawModel = value?.model
+  const rawEffort = typeof value?.reasoningEffort === 'string' ? value.reasoningEffort.trim() : ''
+  if (rawModel && typeof rawModel === 'object'
+    && typeof rawModel.provider === 'string' && rawModel.provider.trim()
+    && typeof rawModel.model === 'string' && rawModel.model.trim()) {
+    return {
+      mode: 'custom',
+      route: checkedRoute(rawModel.provider, rawModel.model),
+      reasoningEffort: rawEffort || null,
     }
-    return { mode: 'subagent', route: null, fallback: true }
   }
-  if (typeof settings?.autoReviewProvider === 'string' && settings.autoReviewProvider.trim()
-    && typeof settings?.autoReviewModel === 'string' && settings.autoReviewModel.trim()) {
-    return { mode: 'custom', route: checkedRoute(settings.autoReviewProvider, settings.autoReviewModel), fallback: false }
+  return { mode: 'automatic', route: null, reasoningEffort: rawEffort || null }
+}
+
+export function buildNativeAuxiliaryOps({ auxiliaryMode, auxiliaryProvider, auxiliaryModel, auxiliaryReasoningEffort }) {
+  const ops = []
+  if (auxiliaryMode === undefined && auxiliaryProvider === undefined
+    && auxiliaryModel === undefined && auxiliaryReasoningEffort === undefined) return ops
+  if (auxiliaryMode !== undefined && !NATIVE_AUXILIARY_MODES.includes(auxiliaryMode)) {
+    throw new Error('auxiliaryMode must be automatic or custom.')
   }
-  return { mode: 'custom', route: null, fallback: true }
+  if (auxiliaryMode === 'custom' || (auxiliaryMode === undefined && (auxiliaryProvider !== undefined || auxiliaryModel !== undefined))) {
+    ops.push({ op: 'set', path: ['model'], value: checkedRoute(auxiliaryProvider, auxiliaryModel) })
+  } else if (auxiliaryMode === 'automatic') {
+    ops.push({ op: 'set', path: ['model'], value: 'automatic' })
+  }
+  if (auxiliaryReasoningEffort !== undefined) {
+    const effort = normalizeEffort(auxiliaryReasoningEffort)
+    // DSH's `auxiliary-model` schema requires `reasoningEffort` to have min length 1.
+    ops.push(effort ? { op: 'set', path: ['reasoningEffort'], value: effort } : { op: 'unset', path: ['reasoningEffort'] })
+  }
+  return ops
+}
+
+export function normalizeNativeAutoReview(value) {
+  const rawModel = value?.model
+  const rawEffort = typeof value?.reasoningEffort === 'string' ? value.reasoningEffort.trim() : ''
+  if (rawModel && typeof rawModel === 'object'
+    && typeof rawModel.provider === 'string' && rawModel.provider.trim()
+    && typeof rawModel.model === 'string' && rawModel.model.trim()) {
+    return {
+      mode: 'custom',
+      route: checkedRoute(rawModel.provider, rawModel.model),
+      reasoningEffort: rawEffort || null,
+    }
+  }
+  if (rawModel === 'auxiliary') {
+    return { mode: 'auxiliary', route: null, reasoningEffort: rawEffort || null }
+  }
+  return { mode: 'primary', route: null, reasoningEffort: rawEffort || null }
 }
 
 export function buildSubagentEffortOps(defaultReasoningEffort) {
@@ -61,38 +95,39 @@ export function buildSubagentEffortOps(defaultReasoningEffort) {
   return [{ op: 'set', path: ['defaultReasoningEffort'], value: normalizeEffort(defaultReasoningEffort) }]
 }
 
-export function buildAutoReviewOps({ autoReviewMode, autoReviewProvider, autoReviewModel, autoReviewReasoningEffort, autoReviewFallback }) {
+export function buildAutoReviewFallbackOps(autoReviewFallback) {
+  if (autoReviewFallback === undefined) return []
+  if (typeof autoReviewFallback !== 'boolean') throw new Error('autoReviewFallback must be a boolean.')
+  return [{ op: 'set', path: ['autoReviewFallback'], value: autoReviewFallback }]
+}
+
+export function buildAgentTeamDefaultOps(defaultEnabled) {
+  if (defaultEnabled === undefined) return []
+  if (typeof defaultEnabled !== 'boolean') throw new Error('agentTeamsDefault must be a boolean.')
+  return [{ op: 'set', path: ['defaultEnabled'], value: defaultEnabled }]
+}
+
+export function buildNativeAutoReviewOps({ autoReviewMode, autoReviewProvider, autoReviewModel, autoReviewReasoningEffort }) {
   const ops = []
-  if (autoReviewMode === undefined && autoReviewProvider === undefined && autoReviewModel === undefined
-    && autoReviewReasoningEffort === undefined && autoReviewFallback === undefined) return ops
-  if (autoReviewMode !== undefined && !AUTO_REVIEW_MODES.includes(autoReviewMode)) {
-    throw new Error('autoReviewMode must be session, subagent, or custom.')
+  if (autoReviewMode === undefined && autoReviewProvider === undefined
+    && autoReviewModel === undefined && autoReviewReasoningEffort === undefined) return ops
+
+  const normalizedMode = autoReviewMode === 'session' ? 'primary' : autoReviewMode
+  if (normalizedMode !== undefined && !NATIVE_AUTO_REVIEW_MODES.includes(normalizedMode)) {
+    throw new Error('autoReviewMode must be primary, auxiliary, or custom.')
   }
-  if (autoReviewMode === 'custom') {
-    const route = checkedRoute(autoReviewProvider, autoReviewModel)
-    ops.push(
-      { op: 'set', path: ['autoReviewMode'], value: 'custom' },
-      { op: 'set', path: ['autoReviewProvider'], value: route.provider },
-      { op: 'set', path: ['autoReviewModel'], value: route.model },
-    )
-  } else {
-    if (autoReviewMode !== undefined) {
-      ops.push({ op: 'set', path: ['autoReviewMode'], value: autoReviewMode })
-    }
-    if (autoReviewProvider !== undefined || autoReviewModel !== undefined) {
-      const route = checkedRoute(autoReviewProvider, autoReviewModel)
-      ops.push(
-        { op: 'set', path: ['autoReviewProvider'], value: route.provider },
-        { op: 'set', path: ['autoReviewModel'], value: route.model },
-      )
-    }
+
+  if (normalizedMode === 'custom' || (normalizedMode === undefined && (autoReviewProvider !== undefined || autoReviewModel !== undefined))) {
+    ops.push({ op: 'set', path: ['model'], value: checkedRoute(autoReviewProvider, autoReviewModel) })
+  } else if (normalizedMode === 'primary' || normalizedMode === 'auxiliary') {
+    ops.push({ op: 'set', path: ['model'], value: normalizedMode })
   }
+
   if (autoReviewReasoningEffort !== undefined) {
-    ops.push({ op: 'set', path: ['autoReviewReasoningEffort'], value: normalizeEffort(autoReviewReasoningEffort) })
-  }
-  if (autoReviewFallback !== undefined) {
-    if (typeof autoReviewFallback !== 'boolean') throw new Error('autoReviewFallback must be a boolean.')
-    ops.push({ op: 'set', path: ['autoReviewFallback'], value: autoReviewFallback })
+    const effort = normalizeEffort(autoReviewReasoningEffort)
+    // DSH's `auxiliary-model-auto-review` schema requires `reasoningEffort` to have min length 1;
+    // clearing back to inherited/model default must unset the field.
+    ops.push(effort ? { op: 'set', path: ['reasoningEffort'], value: effort } : { op: 'unset', path: ['reasoningEffort'] })
   }
   return ops
 }

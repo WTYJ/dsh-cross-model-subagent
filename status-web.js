@@ -67,7 +67,9 @@ export function registerStatusRoute(ctx, readStatus) {
       nativeDefaultModel: status.nativeDefaultModel ?? null,
       defaultReasoningEffort: status.defaultReasoningEffort ?? null,
       nativeSettingsAvailable: status.nativeSettingsAvailable === true,
+      auxiliaryModel: status.auxiliaryModel ?? null,
       autoReview: status.autoReview ?? null,
+      agentTeamsDefault: status.agentTeamsDefault ?? null,
       nativeToolPresent: status.nativeToolPresent,
       presetId: status.presetId,
       configurationInvalid: !!status.configurationError,
@@ -604,7 +606,7 @@ export async function readTeamModels(ctx, id, requestedIds, signal) {
     if (mode === 'external') return { id: childId, route: null }
     try {
       const child = ctx.agents?.get?.(childId)
-      if (child?.session) return { id: childId, route: recordedModel(child.session) }
+      if (child?.session) return { id: childId, route: recordedModel(child.session) ?? modelIdentity(child.model?.current?.()) }
       const liveSession = sessions?.get?.(childId)
       if (liveSession) return { id: childId, route: recordedModel(liveSession) }
       if (typeof query?.readSession === 'function') {

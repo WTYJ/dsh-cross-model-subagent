@@ -1,15 +1,19 @@
-/** Host half: native-synced model delegation companion.
+/** Host half: native-synced model delegation companion (DSH 0.4.0+).
  *
- * Subagent execution settings are stored directly in DSH's official settings
- * namespaces and enforced natively by `@deepseek-ai/dsh-tool-subagent` and
- * `@deepseek-ai/dsh-subagent` across every preset (standard, ptc, cordis, and
- * custom presets):
+ * Subagent, Shared Auxiliary, Auto Review model/effort, and Agent Teams default
+ * settings are stored directly in DSH's official settings namespaces and
+ * enforced natively across every preset (standard, ptc, cordis, and custom
+ * presets):
  * - `subagent-model-selection-settings`: `defaultModel`, `enabled`, `allowedModels`
  * - `subagent`: `maxDepth`, `maxActiveSubagents`
+ * - `auxiliary-model`: `model`, `reasoningEffort`
+ * - `auxiliary-model-auto-review`: `model`, `reasoningEffort`
+ * - `agent-team`: `defaultEnabled`
  *
- * This plugin never wraps or replaces native delegation tools. Edits performed
- * through this plugin's UI or tools mutate DSH's official settings directly so
- * both surfaces stay 100% in sync.
+ * Only plugin-exclusive capabilities (`defaultReasoningEffort` for fresh
+ * ordinary subagents, `autoReviewFallback` runtime main-model fallback + usage
+ * observation on `llm/stream`, `muteTeamNotice`, `showComposerShortcut`) live
+ * in this plugin's own namespace, eliminating duplicate/conflicting config.
  *
  * Update checks and installation live in a separate bundle row
  * (see updating-entry.js) so each concern has one owner. */
@@ -17,18 +21,22 @@ import { manifestOf, resolveInstalled, schema } from './installed.js'
 import {
   snapshotSettings,
   normalizeEffort,
+  normalizeNativeAuxiliary,
+  normalizeNativeAutoReview,
   resolveNativeDefault,
-  resolveAutoReviewRoute,
   checkedRoute,
   checkedRoutes,
   buildDefaultModelOps,
   buildSubagentEffortOps,
   buildAllowlistOps,
   buildLimitsOps,
-  buildAutoReviewOps,
+  buildNativeAuxiliaryOps,
+  buildNativeAutoReviewOps,
+  buildAutoReviewFallbackOps,
+  buildAgentTeamDefaultOps,
   inspectAutoReviewStreamChunks,
 } from './routing.js'
-import { createAutoReviewTracker, registerStatusRoute, registerTeamModelsRoute, registerUsageRoute } from './status-web.js'
+import { createAutoReviewTracker, recordedModel, registerStatusRoute, registerTeamModelsRoute, registerUsageRoute } from './status-web.js'
 
 const z = schema()
 const SELF = manifestOf(import.meta.url)
@@ -39,17 +47,15 @@ export { resolveInstalled }
 
 export const NATIVE_MODEL_SETTINGS_NS = 'subagent-model-selection-settings'
 export const NATIVE_SUBAGENT_NS = 'subagent'
+export const NATIVE_AUTO_REVIEW_NS = 'auxiliary-model-auto-review'
+export const NATIVE_AUXILIARY_NS = 'auxiliary-model'
+export const NATIVE_AGENT_TEAM_NS = 'agent-team'
 export const name = 'cross-model-subagent'
 export const inject = ['tools', 'agents', 'subagents', 'llm', 'systemPrompt']
 export const Config = z.object({
-  forceAgentTeams: z.boolean().default(false).volatile(),
   muteTeamNotice: z.boolean().default(false).volatile(),
   showComposerShortcut: z.boolean().default(true).volatile(),
   defaultReasoningEffort: z.string().default('').volatile(),
-  autoReviewMode: z.union([z.const('session'), z.const('subagent'), z.const('custom')]).default('session').volatile(),
-  autoReviewProvider: z.string().default('').volatile(),
-  autoReviewModel: z.string().default('').volatile(),
-  autoReviewReasoningEffort: z.string().default('').volatile(),
   autoReviewFallback: z.boolean().default(true).volatile(),
 })
 
@@ -145,6 +151,29 @@ function readNativeLimits(ctx) {
   return { maxDepth, maxActiveSubagents }
 }
 
+function readSettingsNamespace(ctx, ns) {
+  const settingsService = ctx.get('settings')
+  if (typeof settingsService?.describe !== 'function') return { available: false, value: null }
+  const list = settingsService.describe()
+  const entry = Array.isArray(list) ? list.find(item => item?.ns === ns) : null
+  return entry ? { available: true, value: entry.value ?? {} } : { available: false, value: null }
+}
+
+function resolveSessionPrimaryRoute(ctx, sessionId) {
+  if (typeof sessionId !== 'string' || !sessionId) return null
+  const agent = ctx.agents?.get?.(sessionId)
+  const live = agent?.model?.current?.()
+  if (typeof live?.provider === 'string' && live.provider && typeof live?.model === 'string' && live.model) {
+    return {
+      provider: live.provider,
+      model: live.model,
+      ...(typeof live.reasoningEffort === 'string' && live.reasoningEffort ? { reasoningEffort: live.reasoningEffort } : {}),
+    }
+  }
+  const session = agent?.session ?? ctx.get('sessions')?.get?.(sessionId)
+  return session ? recordedModel(session) : null
+}
+
 export async function apply(ctx, config) {
   const current = () => snapshotSettings(config)
   const autoReviewTracker = createAutoReviewTracker()
@@ -168,61 +197,27 @@ export async function apply(ctx, config) {
     })()
   }
 
-  // Route experimental Auto Review (`purpose: 'auto-review'`) through the user's
-  // configured review model & reasoning effort via DSH's official `llm/stream`
-  // waterfall without patching `@deepseek-ai/dsh-experimental-auto-review`,
-  // tracking actual usage in memory and optionally falling back to the session's
-  // main model on runtime or protocol failure.
-  const rewrittenAutoReview = new WeakSet()
+  // Observe DSH's native `auxiliary-model-auto-review` calls (`purpose: 'auto-review'`)
+  // via the official `llm/stream` waterfall without overriding native routing.
+  // Tracks actual usage in memory and—when DSH routed the review to a model
+  // different from the session's primary model and `autoReviewFallback` is on—
+  // buffers and validates the decision stream so runtime/protocol failures fall
+  // back seamlessly to the session's primary model.
+  const fallbackAutoReview = new WeakSet()
   ctx.on('llm/stream', (options, next) => {
-    if (!options || options.purpose !== 'auto-review' || rewrittenAutoReview.has(options)) return next()
-    const cfg = current()
-    const resolved = resolveAutoReviewRoute(cfg, readNativeDefault(ctx).route)
-    const sessionRoute = { provider: options.provider, model: options.model }
-    const targetRoute = resolved.route ?? sessionRoute
-    const routeChanged = targetRoute.provider !== sessionRoute.provider || targetRoute.model !== sessionRoute.model
-    const desiredEffort = cfg.autoReviewReasoningEffort
-    const allowFallback = cfg.autoReviewFallback !== false
+    if (!options || options.purpose !== 'auto-review' || fallbackAutoReview.has(options)) return next()
+    const reviewRoute = { provider: options.provider, model: options.model }
+    const primaryRoute = resolveSessionPrimaryRoute(ctx, options.sessionId)
+    const isCrossModel = !!(primaryRoute
+      && (primaryRoute.provider !== reviewRoute.provider || primaryRoute.model !== reviewRoute.model))
+    const allowFallback = current().autoReviewFallback !== false
+
+    if (!isCrossModel || !allowFallback) {
+      return tapAutoReviewStream(next(), options.sessionId, reviewRoute)
+    }
 
     return (async function* () {
-      if (routeChanged) {
-        const providers = typeof ctx.llm?.listProviders === 'function' ? ctx.llm.listProviders() : null
-        if (Array.isArray(providers) && !providers.some(provider => provider.id === targetRoute.provider)) {
-          if (allowFallback) {
-            ctx.logger?.warn?.(`Auto review provider "${targetRoute.provider}" is unavailable; falling back to session model ${sessionRoute.provider}/${sessionRoute.model}.`)
-            autoReviewTracker.begin(options.sessionId, targetRoute)({ ok: false, fallback: true })
-            yield* tapAutoReviewStream(next(), options.sessionId, sessionRoute)
-            return
-          }
-          ctx.logger?.warn?.(`Auto review provider "${targetRoute.provider}" is unavailable and fallback to session model is disabled.`)
-        }
-      }
-
-      let appliedEffort
-      if (desiredEffort) {
-        const supported = await modelSupportsEffort(ctx.llm, targetRoute, desiredEffort)
-        if (supported) appliedEffort = desiredEffort
-        else ctx.logger?.warn?.(`Auto review effort "${desiredEffort}" is not supported by ${targetRoute.provider}/${targetRoute.model}; using model default.`)
-      }
-
-      const effortChanged = appliedEffort !== undefined && appliedEffort !== options.reasoningEffort
-      if (!routeChanged && !effortChanged) {
-        yield* tapAutoReviewStream(next(), options.sessionId, sessionRoute)
-        return
-      }
-
-      const draft = { ...options, provider: targetRoute.provider, model: targetRoute.model }
-      if (appliedEffort !== undefined) draft.reasoningEffort = appliedEffort
-      else delete draft.reasoningEffort
-      const routed = Object.freeze(draft)
-      rewrittenAutoReview.add(routed)
-
-      if (!allowFallback) {
-        yield* tapAutoReviewStream(ctx.llm.stream(routed), options.sessionId, targetRoute)
-        return
-      }
-
-      const complete = autoReviewTracker.begin(options.sessionId, targetRoute)
+      const complete = autoReviewTracker.begin(options.sessionId, reviewRoute)
       const chunks = []
       let latestUsage = null
       let caughtError = null
@@ -230,7 +225,7 @@ export async function apply(ctx, config) {
       let fallbackNeeded = false
       try {
         try {
-          const routedStream = ctx.llm.stream(routed)
+          const routedStream = next()
           for await (const chunk of routedStream) {
             if (chunk?.type === 'usage' && chunk.usage) latestUsage = chunk.usage
             chunks.push(chunk)
@@ -257,7 +252,7 @@ export async function apply(ctx, config) {
 
         completed = true
         complete({ usage: latestUsage, ok: false, fallback: true })
-        ctx.logger?.warn?.(`Auto review model ${targetRoute.provider}/${targetRoute.model} failed (${inspection.reason}); falling back to session model ${sessionRoute.provider}/${sessionRoute.model}.`)
+        ctx.logger?.warn?.(`Auto review model ${reviewRoute.provider}/${reviewRoute.model} failed (${inspection.reason}); falling back to session primary model ${primaryRoute.provider}/${primaryRoute.model}.`)
         fallbackNeeded = true
       } finally {
         if (!completed) {
@@ -267,56 +262,65 @@ export async function apply(ctx, config) {
       }
 
       if (fallbackNeeded) {
-        yield* tapAutoReviewStream(next(), options.sessionId, sessionRoute)
+        let fallbackControls = { provider: primaryRoute.provider, model: primaryRoute.model, temperature: 0 }
+        if (primaryRoute.reasoningEffort !== undefined) fallbackControls.reasoningEffort = primaryRoute.reasoningEffort
+        if (typeof ctx.llm?.resolveCallConfig === 'function') {
+          try {
+            const resolved = await ctx.llm.resolveCallConfig(fallbackControls, options.signal)
+            if (resolved && typeof resolved === 'object') fallbackControls = resolved
+          } catch (err) {
+            if (options.signal?.aborted) throw err
+            fallbackControls = { provider: primaryRoute.provider, model: primaryRoute.model, temperature: 0 }
+          }
+        }
+        options.signal?.throwIfAborted()
+        const fallbackDraft = { ...options, ...fallbackControls }
+        if (fallbackControls.reasoningEffort === undefined) delete fallbackDraft.reasoningEffort
+        if (fallbackControls.maxTokens === undefined) delete fallbackDraft.maxTokens
+        const fallbackReq = Object.freeze(fallbackDraft)
+        fallbackAutoReview.add(fallbackReq)
+        yield* tapAutoReviewStream(ctx.llm.stream(fallbackReq), options.sessionId, {
+          provider: primaryRoute.provider,
+          model: primaryRoute.model,
+        })
       }
     })()
   }, { prepend: true })
 
+  // Apply plugin-level `defaultReasoningEffort` to fresh ordinary non-fork
+  // subagents. New root session Agent Teams default is handled natively by
+  // DSH 0.4.0's `agent-team` (`defaultEnabled`), so we never duplicate it here.
   ctx.on('agent/created', async ({ agent, source, signal }) => {
-    if (agent.session.header.origin === 'subagent') {
-      if (source !== 'create' || agent.session.header.isSeeded === true) return
-      const desiredEffort = current().defaultReasoningEffort
-      if (!desiredEffort || typeof agent.model?.select !== 'function' || typeof agent.model?.current !== 'function') return
-      const activeRoute = agent.model.current()
-      if (!activeRoute?.provider || !activeRoute?.model) return
-      const nativeDefault = readNativeDefault(ctx).route
-      if (nativeDefault) {
-        // Apply only when the child used the configured default model without an explicit agent-chosen effort.
-        if (activeRoute.provider !== nativeDefault.provider || activeRoute.model !== nativeDefault.model) return
-        if (agent.options?.reasoningEffort !== undefined) return
-      } else {
-        // Parent-inherit mode: skip if the parent explicitly delegated a different model via allowedModels.
-        const parentId = agent.session.header.parentSession
-        const parent = parentId ? ctx.agents?.get?.(parentId) : null
-        const parentRoute = parent?.model?.current?.()
-        if (parentRoute && (parentRoute.provider !== activeRoute.provider || parentRoute.model !== activeRoute.model)) return
-      }
-      try {
-        signal?.throwIfAborted()
-        const supported = await modelSupportsEffort(ctx.llm, activeRoute, desiredEffort)
-        signal?.throwIfAborted()
-        if (!supported) {
-          ctx.logger?.warn?.(`Default subagent reasoning effort "${desiredEffort}" is not supported by ${activeRoute.provider}/${activeRoute.model}; keeping native default.`)
-          return
-        }
-        agent.model.select({ provider: activeRoute.provider, model: activeRoute.model, reasoningEffort: desiredEffort })
-      } catch (error) {
-        signal?.throwIfAborted()
-        ctx.logger?.warn?.(`Could not apply default subagent reasoning effort for ${agent.id}: ${error?.message ?? error}`)
-      }
-      return
+    if (agent.session.header.origin !== 'subagent') return
+    if (source !== 'create' || agent.session.header.isSeeded === true) return
+    const desiredEffort = current().defaultReasoningEffort
+    if (!desiredEffort || typeof agent.model?.select !== 'function' || typeof agent.model?.current !== 'function') return
+    const activeRoute = agent.model.current()
+    if (!activeRoute?.provider || !activeRoute?.model) return
+    if (agent.options?.reasoningEffort !== undefined) return
+    const nativeDefault = readNativeDefault(ctx).route
+    if (nativeDefault) {
+      // Apply only when the child used the configured default model without an explicit agent-chosen effort.
+      if (activeRoute.provider !== nativeDefault.provider || activeRoute.model !== nativeDefault.model) return
+    } else {
+      // Parent-inherit mode: skip if the parent explicitly delegated a different model via allowedModels.
+      const parentId = agent.session.header.parentSession
+      const parent = parentId ? ctx.agents?.get?.(parentId) : null
+      const parentRoute = parent?.model?.current?.()
+      if (parentRoute && (parentRoute.provider !== activeRoute.provider || parentRoute.model !== activeRoute.model)) return
     }
-    if (current().forceAgentTeams && source === 'startup' && agent.session.firstLiveSeq === 0) {
-      const teams = ctx.get('agentTeams')
-      try {
-        if (!teams) throw new Error('Agent Teams is unavailable')
-        if (typeof teams.isEnabled !== 'function' || !teams.isEnabled(agent)) {
-          await teams.setEnabled(agent, true, signal)
-        }
-      } catch (error) {
-        signal?.throwIfAborted()
-        ctx.logger.warn(`Could not enable Agent Teams for ${agent.id}: ${error.message ?? error}`)
+    try {
+      signal?.throwIfAborted()
+      const supported = await modelSupportsEffort(ctx.llm, activeRoute, desiredEffort)
+      signal?.throwIfAborted()
+      if (!supported) {
+        ctx.logger?.warn?.(`Default subagent reasoning effort "${desiredEffort}" is not supported by ${activeRoute.provider}/${activeRoute.model}; keeping native default.`)
+        return
       }
+      agent.model.select({ provider: activeRoute.provider, model: activeRoute.model, reasoningEffort: desiredEffort })
+    } catch (error) {
+      signal?.throwIfAborted()
+      ctx.logger?.warn?.(`Could not apply default subagent reasoning effort for ${agent.id}: ${error?.message ?? error}`)
     }
   })
 
@@ -357,11 +361,21 @@ export async function apply(ctx, config) {
     const { policy, error: policyError } = readNativePolicy(ctx)
     const delegationReady = target ? hasNativeDelegation(ctx, target) : false
     const settingsSnapshot = current()
+    const nativeAuxEntry = readSettingsNamespace(ctx, NATIVE_AUXILIARY_NS)
+    const nativeReviewEntry = readSettingsNamespace(ctx, NATIVE_AUTO_REVIEW_NS)
+    const nativeTeamEntry = readSettingsNamespace(ctx, NATIVE_AGENT_TEAM_NS)
+    const auxiliaryModel = {
+      ...normalizeNativeAuxiliary(nativeAuxEntry.value),
+      nativeAvailable: nativeAuxEntry.available,
+    }
     const autoReview = {
-      ...resolveAutoReviewRoute(settingsSnapshot, native.route),
-      reasoningEffort: settingsSnapshot.autoReviewReasoningEffort || null,
+      ...normalizeNativeAutoReview(nativeReviewEntry.value),
+      nativeAvailable: nativeReviewEntry.available,
       fallbackToSession: settingsSnapshot.autoReviewFallback,
     }
+    const agentTeamsDefault = nativeTeamEntry.available
+      ? nativeTeamEntry.value?.defaultEnabled === true
+      : null
     return {
       sessionId: id,
       callingAgentSessionId: agent?.id ?? null,
@@ -371,7 +385,9 @@ export async function apply(ctx, config) {
       nativeDefaultModel: native.route,
       defaultReasoningEffort: settingsSnapshot.defaultReasoningEffort || null,
       nativeSettingsAvailable: native.available,
+      auxiliaryModel,
       autoReview,
+      agentTeamsDefault,
       limits: readNativeLimits(ctx),
       settings: settingsSnapshot,
       configurationError,
@@ -388,7 +404,7 @@ export async function apply(ctx, config) {
       explicitModelPolicyEnabled: policy !== null,
       explicitModelPolicyError: policyError,
       forkBehavior: 'native-parent-model',
-      note: 'All subagent settings are stored in DSH native namespaces (subagent-model-selection-settings and subagent) and read live at each delegation. Already running children keep their model.',
+      note: 'Subagent, Shared Auxiliary, Auto Review model/effort, and Agent Teams default settings are stored in DSH native namespaces (subagent-model-selection-settings, subagent, auxiliary-model, auxiliary-model-auto-review, and agent-team) and stay synced live with DSH’s built-in settings UI. Already running children keep their model.',
     }
   }
 
@@ -427,15 +443,22 @@ export async function apply(ctx, config) {
       maxDepth: request.maxDepth,
       maxActiveSubagents: request.maxActiveSubagents,
     })
+    const auxiliaryOps = buildNativeAuxiliaryOps({
+      auxiliaryMode: request.auxiliaryMode,
+      auxiliaryProvider: request.auxiliaryProvider,
+      auxiliaryModel: request.auxiliaryModel,
+      auxiliaryReasoningEffort: request.auxiliaryReasoningEffort,
+    })
+    const autoReviewOps = buildNativeAutoReviewOps({
+      autoReviewMode: request.autoReviewMode,
+      autoReviewProvider: request.autoReviewProvider,
+      autoReviewModel: request.autoReviewModel,
+      autoReviewReasoningEffort: request.autoReviewReasoningEffort,
+    })
+    const teamDefaultOps = buildAgentTeamDefaultOps(request.agentTeamsDefault)
     const pluginOps = [
       ...buildSubagentEffortOps(request.defaultReasoningEffort),
-      ...buildAutoReviewOps({
-        autoReviewMode: request.autoReviewMode,
-        autoReviewProvider: request.autoReviewProvider,
-        autoReviewModel: request.autoReviewModel,
-        autoReviewReasoningEffort: request.autoReviewReasoningEffort,
-        autoReviewFallback: request.autoReviewFallback,
-      }),
+      ...buildAutoReviewFallbackOps(request.autoReviewFallback),
     ]
     if (request.defaultReasoningEffort) {
       const effectiveDefault = request.mode === 'route'
@@ -450,51 +473,92 @@ export async function apply(ctx, config) {
         }
       }
     }
-    if (request.autoReviewMode === 'custom' || request.autoReviewProvider !== undefined || request.autoReviewModel !== undefined) {
+    const currentAux = normalizeNativeAuxiliary(readSettingsNamespace(ctx, NATIVE_AUXILIARY_NS).value)
+    let effectiveAuxRoute = currentAux.mode === 'custom' ? currentAux.route : null
+    if (request.auxiliaryMode === 'custom'
+      || (request.auxiliaryMode === undefined && (request.auxiliaryProvider !== undefined || request.auxiliaryModel !== undefined))) {
+      const targetAuxRoute = checkedRoute(request.auxiliaryProvider, request.auxiliaryModel)
+      effectiveAuxRoute = targetAuxRoute
       await validateCatalogRoute(
         ctx.llm,
-        checkedRoute(request.autoReviewProvider, request.autoReviewModel),
+        targetAuxRoute,
         signal,
-        request.autoReviewReasoningEffort ?? '',
+        request.auxiliaryReasoningEffort ?? '',
       )
-    } else if (request.autoReviewReasoningEffort) {
-      const nextSettings = {
-        ...current(),
-        ...(request.autoReviewMode !== undefined ? { autoReviewMode: request.autoReviewMode } : {}),
+      if (request.auxiliaryReasoningEffort === undefined && currentAux.reasoningEffort) {
+        const stillSupported = await modelSupportsEffort(ctx.llm, targetAuxRoute, currentAux.reasoningEffort)
+        if (!stillSupported) auxiliaryOps.push({ op: 'unset', path: ['reasoningEffort'] })
       }
-      const nextNativeDefault = request.mode === 'route'
-        ? checkedRoute(request.provider, request.model)
-        : request.mode === 'parent'
-          ? null
-          : readNativeDefault(ctx).route
-      const resolvedReview = resolveAutoReviewRoute(nextSettings, nextNativeDefault)
-      if (resolvedReview.route) {
-        const supported = await modelSupportsEffort(ctx.llm, resolvedReview.route, normalizeEffort(request.autoReviewReasoningEffort))
+    } else {
+      if (request.auxiliaryMode === 'automatic') effectiveAuxRoute = null
+      if (request.auxiliaryReasoningEffort && effectiveAuxRoute) {
+        const supported = await modelSupportsEffort(ctx.llm, effectiveAuxRoute, normalizeEffort(request.auxiliaryReasoningEffort))
         if (!supported) {
-          throw new Error(`Reasoning effort "${request.autoReviewReasoningEffort}" is not supported by ${resolvedReview.route.provider}/${resolvedReview.route.model}.`)
+          throw new Error(`Reasoning effort "${request.auxiliaryReasoningEffort}" is not supported by ${effectiveAuxRoute.provider}/${effectiveAuxRoute.model}.`)
         }
       }
     }
-    if (modelOps.length === 0 && limitOps.length === 0 && pluginOps.length === 0) {
-      throw new Error('Specify at least one setting to update (mode, defaultReasoningEffort, allowModelSelection, allowedModels, maxDepth, maxActiveSubagents, autoReviewMode, autoReviewReasoningEffort, or autoReviewFallback).')
+    const currentReview = normalizeNativeAutoReview(readSettingsNamespace(ctx, NATIVE_AUTO_REVIEW_NS).value)
+    if (request.autoReviewMode === 'custom'
+      || (request.autoReviewMode === undefined && (request.autoReviewProvider !== undefined || request.autoReviewModel !== undefined))) {
+      const targetReviewRoute = checkedRoute(request.autoReviewProvider, request.autoReviewModel)
+      await validateCatalogRoute(
+        ctx.llm,
+        targetReviewRoute,
+        signal,
+        request.autoReviewReasoningEffort ?? '',
+      )
+      if (request.autoReviewReasoningEffort === undefined && currentReview.reasoningEffort) {
+        const stillSupported = await modelSupportsEffort(ctx.llm, targetReviewRoute, currentReview.reasoningEffort)
+        if (!stillSupported) autoReviewOps.push({ op: 'unset', path: ['reasoningEffort'] })
+      }
+    } else {
+      const effectiveMode = request.autoReviewMode === 'session' ? 'primary' : (request.autoReviewMode ?? currentReview.mode)
+      const effectiveReviewRoute = effectiveMode === 'custom'
+        ? currentReview.route
+        : effectiveMode === 'auxiliary'
+          ? effectiveAuxRoute
+          : null
+      if (request.autoReviewReasoningEffort && effectiveReviewRoute) {
+        const supported = await modelSupportsEffort(ctx.llm, effectiveReviewRoute, normalizeEffort(request.autoReviewReasoningEffort))
+        if (!supported) {
+          throw new Error(`Reasoning effort "${request.autoReviewReasoningEffort}" is not supported by ${effectiveReviewRoute.provider}/${effectiveReviewRoute.model}.`)
+        }
+      } else if (request.autoReviewReasoningEffort === undefined && request.autoReviewMode !== undefined
+        && effectiveReviewRoute && currentReview.reasoningEffort) {
+        const stillSupported = await modelSupportsEffort(ctx.llm, effectiveReviewRoute, currentReview.reasoningEffort)
+        if (!stillSupported) autoReviewOps.push({ op: 'unset', path: ['reasoningEffort'] })
+      }
+    }
+    if (modelOps.length === 0 && limitOps.length === 0 && auxiliaryOps.length === 0 && autoReviewOps.length === 0
+      && teamDefaultOps.length === 0 && pluginOps.length === 0) {
+      throw new Error('Specify at least one setting to update (mode, defaultReasoningEffort, allowModelSelection, allowedModels, maxDepth, maxActiveSubagents, auxiliaryMode, auxiliaryReasoningEffort, autoReviewMode, autoReviewReasoningEffort, autoReviewFallback, or agentTeamsDefault).')
     }
     signal?.throwIfAborted()
     const settingsService = ctx.get('settings')
     if (!settingsService || typeof settingsService.mutate !== 'function') {
       throw new Error('Configuration is not editable in this profile.')
     }
-    if (modelOps.length > 0) {
-      if (!ctx.get('subagentModelSelection')) {
-        throw new Error('DSH native subagent model selection settings are unavailable in this profile.')
+    const canInspectNamespaces = typeof settingsService.describe === 'function'
+    const ensureNativeNamespace = ns => {
+      if (canInspectNamespaces && !readSettingsNamespace(ctx, ns).available) {
+        throw new Error(`DSH native settings namespace "${ns}" is unavailable in this profile.`)
       }
-      await settingsService.mutate(NATIVE_MODEL_SETTINGS_NS, modelOps)
     }
-    if (limitOps.length > 0) {
-      await settingsService.mutate(NATIVE_SUBAGENT_NS, limitOps)
+    if (modelOps.length > 0 && !ctx.get('subagentModelSelection')) {
+      throw new Error('DSH native subagent model selection settings are unavailable in this profile.')
     }
-    if (pluginOps.length > 0) {
-      await settingsService.mutate(PLUGIN_SETTINGS_NS, pluginOps)
-    }
+    if (limitOps.length > 0) ensureNativeNamespace(NATIVE_SUBAGENT_NS)
+    if (auxiliaryOps.length > 0) ensureNativeNamespace(NATIVE_AUXILIARY_NS)
+    if (autoReviewOps.length > 0) ensureNativeNamespace(NATIVE_AUTO_REVIEW_NS)
+    if (teamDefaultOps.length > 0) ensureNativeNamespace(NATIVE_AGENT_TEAM_NS)
+
+    if (modelOps.length > 0) await settingsService.mutate(NATIVE_MODEL_SETTINGS_NS, modelOps)
+    if (limitOps.length > 0) await settingsService.mutate(NATIVE_SUBAGENT_NS, limitOps)
+    if (auxiliaryOps.length > 0) await settingsService.mutate(NATIVE_AUXILIARY_NS, auxiliaryOps)
+    if (autoReviewOps.length > 0) await settingsService.mutate(NATIVE_AUTO_REVIEW_NS, autoReviewOps)
+    if (teamDefaultOps.length > 0) await settingsService.mutate(NATIVE_AGENT_TEAM_NS, teamDefaultOps)
+    if (pluginOps.length > 0) await settingsService.mutate(PLUGIN_SETTINGS_NS, pluginOps)
     return { ok: true, ...status(agent, null) }
   }
 
@@ -504,7 +568,7 @@ export async function apply(ctx, config) {
 
   ctx.tools.register({
     name: 'cross_model_subagent_status',
-    description: 'Read DSH’s native default worker model, live explicit-model authorization, subagent recursion/parallelism limits, and delegation status for the current root session (or a supplied sessionId). Does not change configuration.',
+    description: 'Read DSH’s native default worker model, live explicit-model authorization, subagent recursion/parallelism limits, native shared auxiliary model (auxiliary-model), native Auto Review model/effort, Agent Teams default, and delegation status for the current root session (or a supplied sessionId). Does not change configuration.',
     parameters: { type: 'object', properties: { sessionId: { type: 'string' } }, additionalProperties: false },
     output,
     isConcurrencySafe: () => true,
@@ -513,7 +577,7 @@ export async function apply(ctx, config) {
 
   ctx.tools.register({
     name: 'cross_model_subagent_configure',
-    description: 'Edit DSH’s native subagent settings directly (synced with DSH’s built-in Plugins → Subagent page): default worker model (mode=route with provider/model, or mode=parent to clear), explicit model authorization (allowModelSelection + allowedModels), and delegation limits (maxDepth >= 0, maxActiveSubagents >= 1, or null to reset). All routes are validated against the live catalog before saving.',
+    description: 'Edit DSH’s native settings directly (synced with DSH’s built-in settings UI): default worker model (mode=route with provider/model, or mode=parent to clear), explicit model authorization (allowModelSelection + allowedModels), delegation limits (maxDepth >= 0, maxActiveSubagents >= 1, or null to reset), native global shared auxiliary model (auxiliary-model: automatic/custom + reasoningEffort), native Auto Review model/effort (auxiliary-model-auto-review: primary/auxiliary/custom), native Agent Teams new-session default (agent-team.defaultEnabled), plus plugin-level defaultReasoningEffort and autoReviewFallback.',
     parameters: {
       type: 'object',
       properties: {
@@ -537,11 +601,16 @@ export async function apply(ctx, config) {
         maxDepth: { type: ['integer', 'null'], minimum: 0 },
         maxActiveSubagents: { type: ['integer', 'null'], minimum: 1 },
         defaultReasoningEffort: { type: 'string' },
-        autoReviewMode: { type: 'string', enum: ['session', 'subagent', 'custom'] },
+        auxiliaryMode: { type: 'string', enum: ['automatic', 'custom'] },
+        auxiliaryProvider: { type: 'string' },
+        auxiliaryModel: { type: 'string' },
+        auxiliaryReasoningEffort: { type: 'string' },
+        autoReviewMode: { type: 'string', enum: ['primary', 'auxiliary', 'custom', 'session'] },
         autoReviewProvider: { type: 'string' },
         autoReviewModel: { type: 'string' },
         autoReviewReasoningEffort: { type: 'string' },
         autoReviewFallback: { type: 'boolean' },
+        agentTeamsDefault: { type: 'boolean' },
       },
       additionalProperties: false,
     },
